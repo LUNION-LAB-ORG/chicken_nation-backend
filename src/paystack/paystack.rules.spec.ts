@@ -274,7 +274,17 @@ describe('Disponibilité du paiement en ligne', () => {
     expect(verdictDisponibilite({ ...base, paystackConfigure: false, reglages: { actif: true, fournisseur: 'paystack' } }).motif).toBe('NON_CONFIGURE');
     const r = verdictDisponibilite({ ...base, sousCompteUtilisable: false, reglages: { actif: true, fournisseur: 'paystack' } });
     expect(r).toEqual(expect.objectContaining({ disponible: false, motif: 'RESTAURANT' }));
-    expect(r.message).toBe("Le paiement en ligne n'est pas encore disponible pour ce restaurant.");
+  });
+  it('une seule phrase pour le client, quel que soit le motif (30/11)', () => {
+    const verdicts = [
+      verdictDisponibilite({ ...base, reglages: { actif: false, fournisseur: 'paystack' } }),
+      verdictDisponibilite({ ...base, compatiblePaystack: false, reglages: { actif: true, fournisseur: 'paystack' } }),
+      verdictDisponibilite({ ...base, paystackConfigure: false, reglages: { actif: true, fournisseur: 'paystack' } }),
+      verdictDisponibilite({ ...base, sousCompteUtilisable: false, reglages: { actif: true, fournisseur: 'paystack' } }),
+      verdictDisponibilite({ ...base, reglages: { actif: false, fournisseur: 'kkiapay' } }),
+    ];
+    expect(verdicts.map((v) => v.motif)).toEqual(['DESACTIVE', 'MISE_A_JOUR', 'NON_CONFIGURE', 'RESTAURANT', 'DESACTIVE']);
+    for (const v of verdicts) expect(v.message).toBe('Le service de paiement est indisponible pour le moment.');
   });
   it('KKiaPay : l’ancienne appli continue ; Paystack prêt : disponible', () => {
     expect(verdictDisponibilite({ ...base, compatiblePaystack: false, reglages: { actif: true, fournisseur: 'kkiapay' } }).disponible).toBe(true);

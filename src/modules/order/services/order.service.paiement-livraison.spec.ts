@@ -16,7 +16,9 @@
  *
  * En fin de fichier : l'annulation par le centre d'appels depuis « À
  * relancer » (`updateStatus` avec `conditionEcriture`), écriture évaluée de
- * même contre la ligne en base.
+ * même contre la ligne en base ; puis le paiement en ligne bloqué (30/11) :
+ * la commande est enregistrée pour le centre d'appels, le client lit que le
+ * service de paiement est indisponible.
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import {
@@ -79,6 +81,8 @@ function monter({
   types = {} as Partial<ReglagesCommande>,
   reception = 'APRES_CONFIRMATION' as ModeReception,
   commandes = [] as Ligne[],
+  /** Verdict du paiement en ligne selon le restaurant (null : pas encore connu). Absent : service non greffé. */
+  paiement = undefined as ((restaurantId: string | null) => Ligne) | undefined,
 } = {}) {
   const tx = {
     order: { create: jest.fn(async ({ data }: { data: Ligne }) => ({ id: 'commande-1', ...data })) },
@@ -93,8 +97,14 @@ function monter({
           const trouvee = commandes.find((c) => correspond(c, where));
           return trouvee ? { reference: trouvee.reference } : null;
         }),
+        findMany: jest.fn(async ({ where }: { where: Ligne }) => commandes.filter((c) => correspond(c, where))),
       },
     },
+    ...(paiement && {
+      paiementEnLigne: {
+        disponibilite: jest.fn(async ({ restaurantId }: { restaurantId: string | null }) => paiement(restaurantId)),
+      },
+    }),
     orderHelperV2: {
       resolveCustomerData: jest.fn().mockResolvedValue(client),
       getDishesWithDetails: jest.fn().mockResolvedValue([{ id: 'plat-1', name: 'Poulet braisé', audiences: [] }]),
@@ -157,8 +167,8 @@ async function refus(promesse: Promise<unknown>) {
 }
 
 const EN_LIGNE_SEULEMENT = { actif: true, paiement: 'EN_LIGNE' as const, message: null };
-const aEmporter = (payment_method: PaymentMethod) =>
-  corps({ type: OrderType.PICKUP, restaurant_id: RESTAURANT_A, address: undefined, payment_method });
+const aEmporter = (payment_method: PaymentMethod, surcharge: Ligne = {}) =>
+  corps({ type: OrderType.PICKUP, restaurant_id: RESTAURANT_A, address: undefined, payment_method, ...surcharge });
 
 describe('OrderService.createv2 : à payer à la réception, APRÈS CONFIRMATION (réglage par défaut)', () => {
   it('site : commande à confirmer créée, brouillon, taxe comptée, restaurant tenu à l’écart', async () => {
@@ -602,5 +612,153 @@ describe('OrderService.updateStatus : annulation conditionnée à « à confirme
     });
     n.prisma.order.update.mockRejectedValueOnce(introuvable);
     await expect(n.service.updateStatus(ID, OrderStatus.CANCELLED, AGENT)).rejects.toBe(introuvable);
+  });
+});
+
+describe('OrderService.createv2 : paiement en ligne bloqué (30/11)', () => {
+  const PHRASE = 'Le service de paiement est indisponible pour le moment.';
+  const disponible = { disponible: true, fournisseur: 'paystack', motif: null, message: null, frais: null };
+  const bloque = (motif: string) => ({ disponible: false, fournisseur: 'paystack', motif, message: PHRASE, frais: null });
+  /** Appli d'avant Paystack, prestataire pas réglé, paiement coupé : sans rapport avec le restaurant. */
+  const partout = (motif = 'MISE_A_JOUR') => () => bloque(motif);
+  /** Sous-compte du restaurant manquant : connu seulement une fois le restaurant affecté. */
+  const auRestaurant = (restaurantId: string | null) => (restaurantId ? bloque('RESTAURANT') : disponible);
+
+  const enLigne = (surcharge: Ligne = {}) => aEmporter(PaymentMethod.ONLINE, surcharge);
+  /** Panier non payé déjà en base : le même que `enLigne()`, enregistré il y a `minutes`. */
+  const panierEnBase = (minutes: number, surcharge: Ligne = {}): Ligne =>
+    enBase({
+      id: 'commande-0',
+      channel: OrderChannel.APP,
+      type: OrderType.PICKUP,
+      restaurant_id: RESTAURANT_A,
+      payment_method: PaymentMethod.ONLINE,
+      created_at: new Date(Date.now() - minutes * 60_000),
+      address: '',
+      order_items: [{ dish_id: 'plat-1', quantity: 1 }],
+      relance: null,
+      ...surcharge,
+    });
+
+  async function refusComplet(promesse: Promise<unknown>) {
+    try {
+      await promesse;
+    } catch (e) {
+      return e as BadRequestException;
+    }
+    throw new Error('La promesse devait être rejetée');
+  }
+
+  it.each(['MISE_A_JOUR', 'NON_CONFIGURE', 'DESACTIVE'])(
+    '%s : la commande est enregistrée en panier non payé, le client lit la phrase',
+    async (motif) => {
+      const m = monter({ paiement: partout(motif) });
+      const rejet = await refusComplet(m.service.createv2(CLIENT, enLigne()));
+
+      expect(rejet).toBeInstanceOf(BadRequestException);
+      expect(rejet.getResponse()).toEqual({
+        statusCode: 400,
+        message: PHRASE,
+        error: 'Bad Request',
+        code: 'PAIEMENT_INDISPONIBLE',
+      });
+      // Enregistrée, et c'est un brouillon : elle sonnera dans « À relancer ».
+      expect(m.tx.order.create).toHaveBeenCalledTimes(1);
+      const ecrit = m.tx.order.create.mock.calls[0][0].data;
+      expect(ecrit).toEqual(
+        expect.objectContaining({
+          status: OrderStatus.PENDING,
+          paied: false,
+          auto: true,
+          payment_method: PaymentMethod.ONLINE,
+          channel: OrderChannel.APP,
+        }),
+      );
+      expect(estBrouillon(ecrit)).toBe(true);
+      // Ni « Nouvelle commande » au restaurant ni socket vers sa salle.
+      expect(m.orderEvent.orderCreatedEvent).toHaveBeenCalledWith(expect.objectContaining({ brouillon: true }));
+      expect(m.orderWebSocketService.emitOrderCreated).toHaveBeenCalledWith(expect.anything(), { brouillon: true });
+    },
+  );
+
+  it('le client appuie de nouveau sur « Payer » : le même panier n’est pas enregistré deux fois', async () => {
+    const m = monter({ paiement: partout(), commandes: [panierEnBase(3)] });
+    const rejet = await refusComplet(m.service.createv2(CLIENT, enLigne()));
+
+    expect((rejet.getResponse() as Ligne).message).toBe(PHRASE);
+    expect((rejet.getResponse() as Ligne).code).toBe('PAIEMENT_INDISPONIBLE');
+    expect(m.tx.order.create).not.toHaveBeenCalled();
+    // Refus avant toute lecture du panier : ni cadeau ni code repris une seconde fois.
+    expect(m.orderHelperV2.getDishesWithDetails).not.toHaveBeenCalled();
+    expect(m.orderEvent.orderCreatedEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['le panier a changé', panierEnBase(3, { order_items: [{ dish_id: 'plat-1', quantity: 2 }] })],
+    ['le panier d’avant date de plus d’une demi-heure', panierEnBase(31)],
+    ['le centre d’appels a ignoré le panier d’avant', panierEnBase(3, { relance: { ignore_le: new Date() } })],
+    ['le panier d’avant est celui d’un autre restaurant', panierEnBase(3, { restaurant_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })],
+    ['le panier d’avant a été repris au téléphone', panierEnBase(3, { auto: false, status: OrderStatus.ACCEPTED })],
+  ])('%s : une nouvelle commande est enregistrée', async (_nom, dejaLa) => {
+    const m = monter({ paiement: partout(), commandes: [dejaLa] });
+    await refusComplet(m.service.createv2(CLIENT, enLigne()));
+    expect(m.tx.order.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('sous-compte du restaurant manquant : lu une fois le restaurant connu, même suite', async () => {
+    const m = monter({ paiement: auRestaurant });
+    const rejet = await refusComplet(m.service.createv2(CLIENT, enLigne()));
+
+    expect((rejet.getResponse() as Ligne).message).toBe(PHRASE);
+    expect(m.paiementEnLigne!.disponibilite.mock.calls.map(([p]) => p.restaurantId)).toEqual([null, RESTAURANT_A]);
+    expect(m.tx.order.create).toHaveBeenCalledTimes(1);
+
+    const encore = monter({ paiement: auRestaurant, commandes: [panierEnBase(3)] });
+    await refusComplet(encore.service.createv2(CLIENT, enLigne()));
+    expect(encore.tx.order.create).not.toHaveBeenCalled();
+  });
+
+  it('l’en-tête de l’appli est transmis au verdict', async () => {
+    const m = monter({ paiement: () => disponible });
+    await m.service.createv2(CLIENT, enLigne(), OrderChannel.APP, { compatiblePaystack: true });
+    expect(m.paiementEnLigne!.disponibilite).toHaveBeenCalledWith({ restaurantId: null, compatiblePaystack: true });
+  });
+
+  it('paiement disponible : la commande est rendue, aucun refus', async () => {
+    const m = monter({ paiement: () => disponible, commandes: [panierEnBase(3)] });
+    const commande = await m.service.createv2(CLIENT, enLigne());
+    expect(commande).toEqual(expect.objectContaining({ id: 'commande-1', payment_method: PaymentMethod.ONLINE }));
+    expect(m.tx.order.create).toHaveBeenCalledTimes(1);
+    expect(m.prisma.order.findMany).not.toHaveBeenCalled();
+  });
+
+  it('à payer à la réception : le paiement en ligne n’est pas consulté', async () => {
+    const m = monter({ paiement: partout(), reception: 'DIRECTE' });
+    await m.service.createv2(CLIENT, aEmporter(PaymentMethod.OFFLINE));
+    expect(m.paiementEnLigne!.disponibilite).not.toHaveBeenCalled();
+    expect(m.tx.order.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('panier refusé pour une autre raison : rien n’est enregistré, le client lit cette raison', async () => {
+    const m = monter({ paiement: partout() });
+    m.orderHelperV2.validateRestaurantChoice.mockRejectedValue(new BadRequestException('Ce restaurant est fermé.'));
+    const rejet = await refusComplet(m.service.createv2(CLIENT, enLigne()));
+    expect(rejet.message).toBe('Ce restaurant est fermé.');
+    expect(m.tx.order.create).not.toHaveBeenCalled();
+  });
+
+  it('livraison : la même adresse n’est pas enregistrée deux fois, une autre adresse l’est', async () => {
+    const maison = JSON.stringify({ title: 'Maison', address: 'Rue des Jardins', latitude: 5.35, longitude: -3.98 });
+    const dejaLa = panierEnBase(3, { type: OrderType.DELIVERY, address: maison });
+    const livraison = (address: string) => corps({ payment_method: PaymentMethod.ONLINE, address });
+
+    const meme = monter({ paiement: partout(), commandes: [dejaLa] });
+    await refusComplet(meme.service.createv2(CLIENT, livraison(maison)));
+    expect(meme.tx.order.create).not.toHaveBeenCalled();
+
+    const ailleurs = JSON.stringify({ title: 'Bureau', address: 'Avenue du Port', latitude: 5.3, longitude: -4.01 });
+    const autre = monter({ paiement: partout(), commandes: [dejaLa] });
+    await refusComplet(autre.service.createv2(CLIENT, livraison(ailleurs)));
+    expect(autre.tx.order.create).toHaveBeenCalledTimes(1);
   });
 });

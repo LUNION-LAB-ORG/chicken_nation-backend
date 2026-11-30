@@ -42,7 +42,13 @@ encaissant sur son sous-compte. Rien ne change tant que le prestataire reste
 2. Back-office.
 3. Site.
 4. Appli : mise à jour publiée. Tant qu'un client n'a pas la mise à jour et
-   que Paystack est actif, son appli lui demande de se mettre à jour.
+   que Paystack est actif, il ne peut pas payer : il lit « Le service de
+   paiement est indisponible pour le moment. » (30/11). Sa commande est quand
+   même enregistrée comme un panier non payé et sonne dans « À relancer » :
+   le centre d'appels le rappelle. Il en va de même quand le paiement en ligne
+   est coupé, quand la clé Paystack manque, ou quand le restaurant n'a pas de
+   sous-compte utilisable. Le même panier n'est enregistré qu'une fois par
+   demi-heure.
 
 ## Réglages, dans l'ordre
 

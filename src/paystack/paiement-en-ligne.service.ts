@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { SettingsService } from 'src/modules/settings/settings.service';
-import { TauxFraisPaystack, tauxClient } from './paystack.rules';
+import { MESSAGE_PAIEMENT_INDISPONIBLE, TauxFraisPaystack, tauxClient } from './paystack.rules';
 import { PaystackService } from './paystack.service';
 
 /** Réglages du back-office (table settings). */
@@ -36,17 +36,6 @@ export interface DisponibilitePaiementEnLigne {
 export function fraisPourLeClient(taux: TauxFraisPaystack): FraisClientPaiement {
   return { mobile_money: tauxClient(taux, 'mobile_money'), carte: tauxClient(taux, 'card') };
 }
-
-/**
- * Messages pour le client, valables dans l'appli (où tout se paie en ligne)
- * comme sur le site (qui propose à part le paiement à la livraison).
- */
-export const MESSAGES_INDISPONIBLE: Record<MotifIndisponible, string> = {
-  DESACTIVE: 'Le paiement en ligne est momentanément indisponible. Réessayez un peu plus tard.',
-  NON_CONFIGURE: 'Le paiement en ligne est momentanément indisponible. Réessayez un peu plus tard.',
-  MISE_A_JOUR: "Mettez à jour l'application pour payer en ligne.",
-  RESTAURANT: "Le paiement en ligne n'est pas encore disponible pour ce restaurant.",
-};
 
 /** Réglages lus en texte ; tout ce qui n'est pas reconnu garde le comportement d'avant (activé, KKiaPay). */
 export function lireReglages(valeurs: Record<string, string | undefined>): ReglagesPaiementEnLigne {
@@ -89,7 +78,8 @@ export function verdictDisponibilite(params: {
     disponible: false,
     fournisseur: reglages.fournisseur,
     motif,
-    message: MESSAGES_INDISPONIBLE[motif],
+    // Une seule phrase pour le client, quel que soit le motif (30/11).
+    message: MESSAGE_PAIEMENT_INDISPONIBLE,
     frais,
   });
   if (!reglages.actif) return indisponible('DESACTIVE');
@@ -150,7 +140,12 @@ export class PaiementEnLigneService {
     return verdictDisponibilite({ reglages, compatiblePaystack: params.compatiblePaystack, paystackConfigure, sousCompteUtilisable, frais });
   }
 
-  /** Refuse (400, message pour le client) une commande à payer en ligne qui ne peut pas l'être. */
+  /**
+   * Refuse (400, message pour le client) une commande à payer en ligne qui ne
+   * peut pas l'être. Ne sert plus qu'à l'ancienne route `POST /orders` :
+   * `createv2` enregistre la commande pour le centre d'appels avant de dire au
+   * client que le paiement est indisponible (`paiement-bloque.rules.ts`).
+   */
   async exigerDisponible(params: { restaurantId: string | null; compatiblePaystack: boolean }): Promise<DisponibilitePaiementEnLigne> {
     const d = await this.disponibilite(params);
     if (!d.disponible) throw new BadRequestException(d.message);

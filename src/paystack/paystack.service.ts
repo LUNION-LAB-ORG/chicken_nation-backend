@@ -7,6 +7,7 @@ import {
   CANAUX_PAYSTACK,
   DEVISE_PAYSTACK,
   HOTE_CHECKOUT_PAYSTACK,
+  MESSAGE_PAIEMENT_INDISPONIBLE,
   MoyenPaystack,
   SousComptePaystack,
   TAUX_FRAIS_DEFAUT,
@@ -230,9 +231,7 @@ export class PaystackService {
 
     const { code, motif } = await this.sousCompteUtilisable(order.restaurant_id);
     if (!code || motif) {
-      throw new BadRequestException(
-        "Le paiement en ligne n'est pas encore disponible pour ce restaurant.",
-      );
+      throw new BadRequestException(MESSAGE_PAIEMENT_INDISPONIBLE);
     }
 
     const reference = referenceTentative(order.reference);

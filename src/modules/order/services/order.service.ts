@@ -76,7 +76,14 @@ import {
   peutVoirLesBrouillons,
 } from '../helpers/brouillons.rules';
 import { PAS_PANIER_ANNULE_PAR_CLIENT_WHERE } from '../helpers/annulation-client.rules';
-import { PaiementEnLigneService } from 'src/paystack/paiement-en-ligne.service';
+import { DisponibilitePaiementEnLigne, PaiementEnLigneService } from 'src/paystack/paiement-en-ligne.service';
+import {
+  CODE_PAIEMENT_INDISPONIBLE,
+  PANIERS_COMPARES,
+  PANIER_RECENT_SELECT,
+  dejaEnregistre,
+  paniersRecentsWhere,
+} from '../helpers/paiement-bloque.rules';
 import { motifRefusModification, peutModifierCommande } from '../helpers/modification-commande.rules';
 import { changeDeClient, motifRefusChangementClient } from '../helpers/changement-client.rules';
 import { nomSurLaCommande } from '../helpers/nom-client.helper';
@@ -272,6 +279,25 @@ export class OrderService {
       }
     }
 
+    // Paiement en ligne bloqué (30/11) : la commande est QUAND MÊME enregistrée,
+    // comme un panier non payé, pour que le centre d'appels rappelle le client
+    // (« À relancer »). Le client lit seulement que le service de paiement est
+    // indisponible (refus en fin de méthode). Premier passage, avant toute
+    // lecture du panier : ce qui ne dépend pas du restaurant (paiement coupé,
+    // prestataire pas réglé, appli trop ancienne). Le sous-compte du restaurant
+    // est lu au 4 bis, une fois le restaurant connu.
+    const enLigne = (payment_method ?? PaymentMethod.OFFLINE) === PaymentMethod.ONLINE;
+    const demandePaiement = {
+      compatiblePaystack: !!options.compatiblePaystack,
+      customer_id,
+      canal,
+      type,
+      restaurant_id,
+      items,
+      address,
+    };
+    let blocage = enLigne ? await this.paiementBloque({ ...demandePaiement, restaurantId: null }) : null;
+
     // RG-02 — NON-CUMUL des avantages : sur une même commande le client utilise
     // SOIT ses points de fidélité, SOIT un seul coupon (code promo / bon d'achat),
     // jamais les deux. Blocage serveur (l'UI bloque aussi en amont). `code_promo`
@@ -387,14 +413,10 @@ export class OrderService {
       finalDeliveryFee = 0; // Pas de frais de livraison
     }
 
-    // 4 bis. Paiement en ligne (25/11) : coupé au back-office, appli trop
-    // ancienne pour Paystack, ou restaurant sans sous-compte utilisable →
-    // refus avant toute écriture, avec un message qui propose l'autre moyen.
-    if ((payment_method ?? PaymentMethod.OFFLINE) === PaymentMethod.ONLINE && this.paiementEnLigne) {
-      await this.paiementEnLigne.exigerDisponible({
-        restaurantId: restaurant.id,
-        compatiblePaystack: !!options.compatiblePaystack,
-      });
+    // 4 bis. Paiement en ligne, second passage : le restaurant est connu, son
+    // sous-compte Paystack peut manquer. Même suite que le premier passage.
+    if (enLigne && !blocage) {
+      blocage = await this.paiementBloque({ ...demandePaiement, restaurantId: restaurant.id });
     }
 
     // 5. Calcul Final des Totaux
@@ -585,7 +607,73 @@ export class OrderService {
     // brouillons.
     this.orderWebSocketService.emitOrderCreated(order, { brouillon: estBrouillon(order) });
 
+    // Paiement en ligne bloqué : la commande est enregistrée (elle sonnera dans
+    // « À relancer »), mais le client ne peut pas la payer. La réponse reste un
+    // refus : une appli d'avant Paystack ouvrirait sinon KKiaPay sur une
+    // commande rendue normalement.
+    if (blocage) {
+      this.logger.warn(
+        `Paiement en ligne indisponible (${blocage.motif}) : commande ${order.reference} enregistrée pour le centre d'appels`,
+      );
+      throw this.refusPaiementIndisponible(blocage);
+    }
+
     return order;
+  }
+
+  /** Refus rendu au client quand le paiement en ligne est bloqué : la phrase du client et un code. */
+  private refusPaiementIndisponible(blocage: DisponibilitePaiementEnLigne): BadRequestException {
+    return new BadRequestException({
+      statusCode: 400,
+      message: blocage.message,
+      error: 'Bad Request',
+      code: CODE_PAIEMENT_INDISPONIBLE,
+    });
+  }
+
+  /**
+   * PAIEMENT EN LIGNE BLOQUÉ (30/11, `paiement-bloque.rules.ts`). Rend le
+   * verdict quand le paiement en ligne ne peut pas se faire, sinon null (la
+   * commande suit son cours).
+   *
+   * Bloqué, le panier sera enregistré quand même. Sauf s'il l'est déjà : le
+   * client garde son panier et appuie plusieurs fois sur « Payer ». Le même
+   * panier non payé, enregistré depuis peu, n'est pas écrit une seconde fois :
+   * refus immédiat, avec la même phrase.
+   */
+  private async paiementBloque(params: {
+    restaurantId: string | null;
+    compatiblePaystack: boolean;
+    customer_id: string;
+    canal: OrderChannel;
+    type: OrderType;
+    restaurant_id?: string;
+    items: OrderItemDto[];
+    address?: string;
+  }): Promise<DisponibilitePaiementEnLigne | null> {
+    if (!this.paiementEnLigne) return null;
+    const verdict = await this.paiementEnLigne.disponibilite({
+      restaurantId: params.restaurantId,
+      compatiblePaystack: params.compatiblePaystack,
+    });
+    if (verdict.disponible) return null;
+
+    const recents = await this.prisma.order.findMany({
+      where: paniersRecentsWhere({
+        customer_id: params.customer_id,
+        canal: params.canal,
+        type: params.type,
+        restaurant_id: params.restaurant_id,
+        maintenant: new Date(),
+      }),
+      orderBy: { created_at: 'desc' },
+      take: PANIERS_COMPARES,
+      select: PANIER_RECENT_SELECT,
+    });
+    if (dejaEnregistre({ type: params.type, lignes: params.items, adresse: params.address }, recents)) {
+      throw this.refusPaiementIndisponible(verdict);
+    }
+    return verdict;
   }
 
   /**

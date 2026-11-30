@@ -26,6 +26,13 @@ import { PaiementMode, PaiementStatus } from '@prisma/client';
  *    d'ouvrir la page de paiement, qui ne propose alors que ce moyen.
  */
 
+/**
+ * Ce que lit le client quand le paiement en ligne ne peut pas se faire, quel
+ * qu'en soit le motif (30/11, demande du client) : une seule phrase, sans
+ * détail. Le motif reste dans la réponse (`motif`) pour le diagnostic.
+ */
+export const MESSAGE_PAIEMENT_INDISPONIBLE = 'Le service de paiement est indisponible pour le moment.';
+
 export const DEVISE_PAYSTACK = 'XOF';
 export const FACTEUR_XOF = 100;
 export const API_PAYSTACK = 'https://api.paystack.co';
