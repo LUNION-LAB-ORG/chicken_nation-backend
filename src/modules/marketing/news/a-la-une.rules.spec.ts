@@ -157,16 +157,17 @@ describe('pastilles', () => {
 });
 
 describe('conditions', () => {
-  it('code promo : minimum, plafond, usages, fin', () => {
+  it('code promo : le minimum et la fin ; ni plafond de remise ni nombre d’utilisations (réglages de gestion)', () => {
     expect(lisibles(conditionsCodePromo(code()))).toEqual([
       'Minimum de commande : 5 000 F',
-      'Remise plafonnée à 3 000 F',
-      'Une fois par client',
       "Jusqu'au dimanche 29 novembre, 23:59",
     ]);
+    const toutes = lisibles(conditionsCodePromo(code({ max_discount_amount: 3000, max_usage_per_user: 3 }))).join(' | ');
+    expect(toutes).not.toMatch(/plafonn/i);
+    expect(toutes).not.toMatch(/fois par client/i);
   });
 
-  it('code promo : sélection de plats, restaurants, plusieurs usages, sans minimum', () => {
+  it('code promo : sélection de plats, restaurants, sans minimum', () => {
     const lignes = lisibles(
       conditionsCodePromo(
         code({
@@ -181,14 +182,13 @@ describe('conditions', () => {
     expect(lignes).toEqual([
       'Sur une sélection de plats',
       'Dans les restaurants participants',
-      '3 fois par client',
       "Jusqu'au dimanche 29 novembre, 23:59",
     ]);
   });
 
-  it('code promo en montant : pas de plafond annoncé', () => {
-    const lignes = conditionsCodePromo(code({ discount_type: DiscountType.FIXED_AMOUNT, discount_value: 1000 }));
-    expect(lisibles(lignes).some((l) => l.startsWith('Remise plafonnée'))).toBe(false);
+  it('offre de livraison : le nombre d’utilisations par client n’est pas affiché', () => {
+    const lignes = lisibles(conditionsOffreLivraison(livraison({ max_usage_per_user: 2 }))).join(' | ');
+    expect(lignes).not.toMatch(/fois par client/i);
   });
 
   it('offre de livraison : minimum, distance, jours, heures, fin', () => {

@@ -185,8 +185,6 @@ export function ligneFin(fin: Date): string {
   return `Jusqu'au ${format(fin, "EEEE d MMMM, HH:mm", { locale: fr })}`;
 }
 
-const fois = (n: number): string => (n === 1 ? 'Une fois par client' : `${n} fois par client`);
-
 // ---------------------------------------------------------------------------
 // Code promo
 // ---------------------------------------------------------------------------
@@ -197,18 +195,20 @@ export function pastilleCodePromo(code: Pick<CodePromoLu, 'discount_type' | 'dis
     : `${MOINS}${francs(code.discount_value)}`;
 }
 
+/**
+ * Ce que le CLIENT lit d'un code promo (tri demandé le 30/11) : seulement ce
+ * qui l'aide à en profiter, le minimum de commande, ce sur quoi il porte, où,
+ * et jusqu'à quand. Le plafond de la remise et le nombre d'utilisations par
+ * client sont des réglages de gestion : ils restent au back-office.
+ */
 export function conditionsCodePromo(code: CodePromoLu): string[] {
   const lignes: string[] = [];
   if (code.min_order_amount && code.min_order_amount > 0) {
     lignes.push(`Minimum de commande : ${francs(code.min_order_amount)}`);
   }
-  if (code.discount_type === DiscountType.PERCENTAGE && code.max_discount_amount && code.max_discount_amount > 0) {
-    lignes.push(`Remise plafonnée à ${francs(code.max_discount_amount)}`);
-  }
   if (code.target_type === TargetType.SPECIFIC_PRODUCTS) lignes.push('Sur une sélection de plats');
   if (code.target_type === TargetType.CATEGORIES) lignes.push('Sur une sélection de catégories');
   if (code.restaurant_ids.length > 0) lignes.push('Dans les restaurants participants');
-  if (code.max_usage_per_user && code.max_usage_per_user > 0) lignes.push(fois(code.max_usage_per_user));
   lignes.push(ligneFin(code.expiration_date));
   return lignes;
 }
@@ -260,6 +260,7 @@ function listeJours(jours: string[]): string {
 
 const majuscule = (texte: string): string => texte.charAt(0).toUpperCase() + texte.slice(1);
 
+/** Ce que le client lit d'une offre de livraison : même tri que pour un code promo. */
 export function conditionsOffreLivraison(offre: OffreLivraisonLue): string[] {
   const lignes: string[] = [];
   if (offre.min_order_amount && offre.min_order_amount > 0) {
@@ -284,7 +285,6 @@ export function conditionsOffreLivraison(offre: OffreLivraisonLue): string[] {
   const jours = offre.days_of_week.map((j) => j.toLowerCase()).filter((j) => j in JOURS_FR);
   if (jours.length > 0 && jours.length < 7) lignes.push(majuscule(listeJours(jours)));
   if (offre.time_start && offre.time_end) lignes.push(`De ${offre.time_start} à ${offre.time_end}`);
-  if (offre.max_usage_per_user && offre.max_usage_per_user > 0) lignes.push(fois(offre.max_usage_per_user));
   lignes.push(ligneFin(offre.expiration_date));
   return lignes;
 }
