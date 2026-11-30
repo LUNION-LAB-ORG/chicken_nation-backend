@@ -139,6 +139,7 @@ export class PromoCodeService {
           start_date: startDate,
           expiration_date: expirationDate,
           is_active: dto.is_active ?? true,
+          is_public: dto.is_public ?? false,
           restaurant_ids: dto.restaurant_ids ?? [],
           target_type: targetType,
           created_by: userId,
@@ -333,6 +334,7 @@ export class PromoCodeService {
     if (dto.start_date !== undefined) updateData.start_date = new Date(dto.start_date);
     if (dto.expiration_date !== undefined) updateData.expiration_date = new Date(dto.expiration_date);
     if (dto.is_active !== undefined) updateData.is_active = dto.is_active;
+    if (dto.is_public !== undefined) updateData.is_public = dto.is_public;
     if (dto.restaurant_ids !== undefined) updateData.restaurant_ids = dto.restaurant_ids;
     if (dto.target_type !== undefined) updateData.target_type = dto.target_type;
 
@@ -1000,6 +1002,10 @@ export class PromoCodeService {
     const promoCodes = await this.prismaService.promoCode.findMany({
       where: {
         is_active: true,
+        // Seulement les codes marqués « public » (30/11). Cette liste part à
+        // n'importe quel client connecté : sans ce filtre elle rendait aussi
+        // les coupons personnels du CRM et les codes réservés.
+        is_public: true,
         entity_status: { not: 'DELETED' },
         start_date: { lte: now },
         expiration_date: { gte: now },

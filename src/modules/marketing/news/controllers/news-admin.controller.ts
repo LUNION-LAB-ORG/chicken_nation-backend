@@ -7,11 +7,11 @@ import {
     Patch,
     Post,
     Query,
-    UploadedFile,
+    UploadedFiles,
     UseGuards,
     UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RequirePermission } from 'src/modules/auth/decorators/user-require-permission';
 import { Action } from 'src/modules/auth/enums/action.enum';
@@ -21,7 +21,24 @@ import { UserPermissionsGuard } from 'src/modules/auth/guards/user-permissions.g
 import { CreateNewsDto } from '../dtos/create-news.dto';
 import { NewsQueryDto } from '../dtos/news-query.dto';
 import { UpdateNewsDto } from '../dtos/update-news.dto';
-import { NewsService } from '../services/news.service';
+import { ImagesNouveaute, NewsService } from '../services/news.service';
+
+/**
+ * Images d'une nouveauté (30/11), envoyées depuis le back-office pour les
+ * écrans de l'appli : `image` (bannière d'accueil), `illustration` (page de
+ * l'offre et bloc « Offres du moment »), `popupImage` (fenêtre d'annonce).
+ */
+const IMAGES_NOUVEAUTE = FileFieldsInterceptor([
+    { name: 'image', maxCount: 1 },
+    { name: 'illustration', maxCount: 1 },
+    { name: 'popupImage', maxCount: 1 },
+]);
+type FichiersNouveaute = Partial<Record<keyof ImagesNouveaute, Express.Multer.File[]>>;
+const premiers = (fichiers?: FichiersNouveaute): ImagesNouveaute => ({
+    image: fichiers?.image?.[0],
+    illustration: fichiers?.illustration?.[0],
+    popupImage: fichiers?.popupImage?.[0],
+});
 
 @ApiTags('Nouveautés - Administration')
 @ApiBearerAuth()
@@ -35,14 +52,14 @@ export class NewsAdminController {
     @Post()
     @UseGuards(JwtAuthGuard, UserPermissionsGuard)
     @RequirePermission(Modules.MARKETING, Action.CREATE)
-    @UseInterceptors(FileInterceptor('image'))
+    @UseInterceptors(IMAGES_NOUVEAUTE)
     @ApiConsumes('multipart/form-data')
     @ApiOperation({ summary: 'Créer une nouvelle nouveauté' })
     async create(
         @Body() createDto: CreateNewsDto,
-        @UploadedFile() file: Express.Multer.File,
+        @UploadedFiles() fichiers: FichiersNouveaute,
     ) {
-        return this.newsService.create(createDto, file);
+        return this.newsService.create(createDto, premiers(fichiers));
     }
 
     /**
@@ -68,6 +85,17 @@ export class NewsAdminController {
     }
 
     /**
+     * Offres qu'une nouveauté peut annoncer (« À la une », 30/11)
+     */
+    @Get('offres')
+    @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+    @RequirePermission(Modules.MARKETING, Action.READ)
+    @ApiOperation({ summary: "Codes promo publics, offres de livraison, jeu et plats en promotion qu'une nouveauté peut annoncer" })
+    async offres() {
+        return this.newsService.offresAnnoncables();
+    }
+
+    /**
      * Détails d'une news
      */
     @Get(':id')
@@ -84,15 +112,15 @@ export class NewsAdminController {
     @Patch(':id')
     @UseGuards(JwtAuthGuard, UserPermissionsGuard)
     @RequirePermission(Modules.MARKETING, Action.UPDATE)
-    @UseInterceptors(FileInterceptor('image'))
+    @UseInterceptors(IMAGES_NOUVEAUTE)
     @ApiConsumes('multipart/form-data')
     @ApiOperation({ summary: 'Mettre à jour une nouveauté' })
     async update(
         @Param('id') id: string,
         @Body() updateDto: UpdateNewsDto,
-        @UploadedFile() file: Express.Multer.File,
+        @UploadedFiles() fichiers: FichiersNouveaute,
     ) {
-        return this.newsService.update(id, updateDto, file);
+        return this.newsService.update(id, updateDto, premiers(fichiers));
     }
 
     /**

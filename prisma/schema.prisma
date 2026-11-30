@@ -2861,6 +2861,9 @@ model PromoCode {
   start_date          DateTime         @db.Timestamp(6)
   expiration_date     DateTime         @db.Timestamp(6)
   is_active           Boolean          @default(true)
+  /// Code que la vitrine « À la une » a le droit de montrer à tous (30/11).
+  /// Faux par défaut : les coupons du CRM et les codes réservés restent cachés.
+  is_public           Boolean          @default(false)
   restaurant_ids      String[]         @default([])
   target_type         TargetType       @default(ALL_PRODUCTS)
   created_by          String?          @db.Uuid
@@ -2874,6 +2877,8 @@ model PromoCode {
   promo_code_targeted_categories PromoCodeTargetedCategory[]
   prospects                      Prospect[]
   crm_coupon                     CrmCoupon?
+  /// Mises en avant qui annoncent ce code (« À la une », 30/11).
+  news                           News[]
 
   @@index([code])
   @@index([is_active, entity_status])
@@ -3029,6 +3034,29 @@ model NationCard {
 }
 
 // News
+/// Offre désignée par une mise en avant (« À la une », 30/11). La mise en
+/// avant ne porte aucune règle de remise : elle désigne une offre qui existe.
+enum NewsOfferType {
+  NONE // annonce libre, sans offre
+  PROMO_CODE // un code promo marqué « public »
+  DELIVERY_OFFER // une offre de livraison
+  DISH_PROMOTIONS // les plats en promotion
+  GAME // le jeu Combo en cours
+}
+
+/// Où une mise en avant s'affiche, dans l'appli et sur le site.
+enum NewsPlacement {
+  BANNER // bannière d'accueil (les nouveautés d'avant le 30/11)
+  OFFERS_BLOCK // bloc « Offres du moment »
+  COUNTDOWN_BAR // bandeau à compte à rebours
+  OPENING_POPUP // fenêtre à l'ouverture
+  DISH_BADGE // pastille sur les plats concernés
+}
+
+/// Nouveauté, devenue la MISE EN AVANT de la vitrine « À la une » (30/11) :
+/// une image, un titre, une phrase, et depuis le 30/11 l'offre qu'elle annonce
+/// et les endroits où elle s'affiche. Les règles d'une offre restent dans son
+/// écran d'origine (`a-la-une.rules.ts`).
 model News {
   id        String   @id @default(uuid())
   title     String
@@ -3038,6 +3066,39 @@ model News {
   isActive  Boolean  @default(true) // publié ou non
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // Offre annoncée. Sa période, sa cible et ses conditions sont les siennes.
+  offerType       NewsOfferType  @default(NONE)
+  promoCodeId     String?        @db.Uuid
+  promoCode       PromoCode?     @relation(fields: [promoCodeId], references: [id], onDelete: SetNull)
+  deliveryOfferId String?        @db.Uuid
+  deliveryOffer   DeliveryOffer? @relation(fields: [deliveryOfferId], references: [id], onDelete: SetNull)
+
+  // Une nouveauté d'avant le 30/11 reste une bannière d'accueil.
+  placements  NewsPlacement[] @default([BANNER])
+  buttonLabel String? // texte du bouton ; absent : « Voir l'offre »
+
+  // Période propre, pour une annonce sans offre datée. Avec un code promo ou
+  // une offre de livraison, c'est la période de l'offre qui vaut.
+  startsAt DateTime?
+  endsAt   DateTime?
+
+  // Cible propre (vide : tout le monde), même règle que les menus. Une offre
+  // de livraison ciblée garde en plus sa propre cible.
+  audiences DishAudience[] @default([])
+
+  // Images envoyées depuis le back-office pour les écrans de l'appli, en plus
+  // de la bannière (`imageUrl`) : l'illustration de la page de l'offre et du
+  // bloc « Offres du moment », et la photo de la fenêtre d'annonce.
+  illustrationUrl String?
+  popupImageUrl   String?
+
+  // Carte dessinée quand il n'y a pas d'image (repris de l'ancien « Promotion »).
+  backgroundColor String?
+  textColor       String?
+
+  @@index([promoCodeId])
+  @@index([deliveryOfferId])
 }
 
 // ========================
@@ -3599,6 +3660,9 @@ model DeliveryOffer {
   created_at    DateTime     @default(now()) @db.Timestamp(6)
   updated_at    DateTime     @updatedAt @db.Timestamp(6)
   entity_status EntityStatus @default(ACTIVE)
+
+  /// Mises en avant qui annoncent cette offre (« À la une », 30/11).
+  news News[]
 
   @@index([is_active, entity_status])
   @@index([start_date, expiration_date])

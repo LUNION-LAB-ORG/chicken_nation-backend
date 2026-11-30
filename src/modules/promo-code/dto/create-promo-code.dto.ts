@@ -80,6 +80,14 @@ export class CreatePromoCodeDto {
   @IsBoolean()
   is_active?: boolean;
 
+  @ApiPropertyOptional({
+    description: 'Code public : la vitrine « À la une » peut le montrer à tous les clients',
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  is_public?: boolean;
+
   @ApiPropertyOptional({ description: 'Liste des IDs de restaurants ciblés' })
   @IsOptional()
   @IsArray()
