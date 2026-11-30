@@ -36,4 +36,9 @@ export class FraisLivraisonDto {
     @IsOptional()
     @IsUUID()
     customer_id?: string;
+
+    @ApiPropertyOptional({ description: "Commande en cours de modification (personnel seulement, ignoré sinon) : ses offres restent celles du canal où elle est née" })
+    @IsOptional()
+    @IsUUID()
+    order_id?: string;
 }

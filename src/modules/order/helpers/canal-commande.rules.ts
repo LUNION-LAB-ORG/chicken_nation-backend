@@ -27,6 +27,41 @@ export function canalDeSaisie(
 }
 
 /**
+ * CANAL DES OFFRES DE LIVRAISON (30/11).
+ *
+ * Une offre de livraison se règle pour « App uniquement », « Call center
+ * uniquement » ou « Les deux ». Elle suit le canal où la commande est NÉE :
+ *
+ *  - application et site, commandes passées par le client : APP ;
+ *  - centre d'appels et comptoir, commandes saisies par le personnel :
+ *    CALL_CENTER.
+ *
+ * Commande d'avant le canal (02/10, `channel` vide) : `auto` tranche.
+ *
+ * Signalement du 30/11 : l'aperçu des frais répondait toujours pour
+ * l'application. Le formulaire du back-office recevait la gratuité d'une
+ * offre « App uniquement » et l'enregistrait comme des frais saisis à la
+ * main. Une seule règle pour l'aperçu et pour les deux créations.
+ */
+export type CanalOffre = 'APP' | 'CALL_CENTER';
+
+export function canalDesOffres(commande: {
+  channel?: OrderChannel | string | null;
+  auto?: boolean | null;
+}): CanalOffre {
+  switch (commande.channel) {
+    case OrderChannel.APP:
+    case OrderChannel.WEB:
+      return 'APP';
+    case OrderChannel.CALL_CENTER:
+    case OrderChannel.RESTAURANT:
+      return 'CALL_CENTER';
+    default:
+      return commande.auto === false ? 'CALL_CENTER' : 'APP';
+  }
+}
+
+/**
  * Colonne « Source » des exports Excel : « Appli » ou « Téléphone », comme
  * avant le 02/10. Demande de l'utilisateur du 03/10 : revenir au libellé
  * historique. Une commande du site reste « Appli » (elle est passée par le

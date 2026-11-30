@@ -83,6 +83,78 @@ describe('OrderService.obtenirDisponibiliteLivraison', () => {
 });
 
 /**
+ * Signalement du 30/11 : une offre « App uniquement » rendait gratuite la
+ * livraison des commandes saisies au back-office, parce que l'aperçu des
+ * frais répondait toujours pour l'application.
+ */
+describe('Aperçu des frais : canal des offres de livraison', () => {
+  const AGENT = { id: 'agent-1', role: 'CALL_CENTER' };
+  const CLIENT = { id: 'client-1' };
+  const POINT = { lat: 5.35, long: -4.01 };
+
+  const monter = (commande: { channel: string | null; auto: boolean } | null = null) => {
+    const calculeFraisLivraison = jest.fn().mockResolvedValue({ montant: 1500 });
+    const findUnique = jest.fn().mockResolvedValue(commande);
+    const service = Object.create(OrderService.prototype) as OrderService;
+    Object.assign(service, {
+      orderHelper: { getClosestRestaurant: jest.fn().mockResolvedValue({ id: 'resto-1', name: 'Essai' }) },
+      deliveryFeeHelper: { calculeFraisLivraison },
+      mapsService: { trajetSansTrafic: jest.fn().mockResolvedValue(null) },
+      prisma: { order: { findUnique } },
+    });
+    const canal = () => calculeFraisLivraison.mock.calls.at(-1)?.[0].channel;
+    return { service, findUnique, canal };
+  };
+
+  const APERCUS = ['obtenirFraisLivraison', 'obtenirItineraireLivraison'] as const;
+
+  it.each(APERCUS)("%s, invité ou client : offres de l'application", async (apercu) => {
+    const { service, findUnique, canal } = monter();
+    await service[apercu](POINT as never);
+    expect(canal()).toBe('APP');
+    await service[apercu](POINT as never, CLIENT as never);
+    expect(canal()).toBe('APP');
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it.each(APERCUS)("%s, personnel sur une nouvelle commande : offres du centre d'appels", async (apercu) => {
+    const { service, findUnique, canal } = monter();
+    await service[apercu](POINT as never, AGENT as never);
+    expect(canal()).toBe('CALL_CENTER');
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+
+  it.each(APERCUS)("%s, personnel qui modifie une commande de l'application : ses offres restent", async (apercu) => {
+    const { service, findUnique, canal } = monter({ channel: 'APP', auto: false });
+    await service[apercu]({ ...POINT, order_id: 'commande-1' } as never, AGENT as never);
+    expect(canal()).toBe('APP');
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: 'commande-1' },
+      select: { channel: true, auto: true },
+    });
+  });
+
+  it('personnel qui modifie une commande saisie au téléphone, ou introuvable : centre d\'appels', async () => {
+    const saisie = monter({ channel: 'CALL_CENTER', auto: false });
+    await saisie.service.obtenirFraisLivraison({ ...POINT, order_id: 'commande-2' } as never, AGENT as never);
+    expect(saisie.canal()).toBe('CALL_CENTER');
+
+    const introuvable = monter(null);
+    await introuvable.service.obtenirFraisLivraison({ ...POINT, order_id: 'commande-3' } as never, AGENT as never);
+    expect(introuvable.canal()).toBe('CALL_CENTER');
+  });
+
+  it("un client qui nomme une commande n'en prend pas le canal, et rien n'est lu", async () => {
+    const { service, findUnique, canal } = monter({ channel: 'CALL_CENTER', auto: false });
+    await service.obtenirFraisLivraison({ ...POINT, order_id: 'commande-2' } as never, CLIENT as never);
+    expect(canal()).toBe('APP');
+    await service.obtenirFraisLivraison({ ...POINT, order_id: 'commande-2' } as never);
+    expect(canal()).toBe('APP');
+    expect(findUnique).not.toHaveBeenCalled();
+  });
+});
+
+/**
  * Types (application et site) quand rien n'est réglé : livraison et à
  * emporter, pas de sur place ; la livraison garde le paiement à la livraison.
  */

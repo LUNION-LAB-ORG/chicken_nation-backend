@@ -81,7 +81,7 @@ import { motifRefusModification, peutModifierCommande } from '../helpers/modific
 import { changeDeClient, motifRefusChangementClient } from '../helpers/changement-client.rules';
 import { nomSurLaCommande } from '../helpers/nom-client.helper';
 import { heureDeLaCommande } from '../helpers/heure-commande.rules';
-import { clientDeLApercu } from '../helpers/client-apercu-frais.rules';
+import { canalDeLApercu, clientDeLApercu } from '../helpers/client-apercu-frais.rules';
 import { OrderRelanceService } from './order-relance.service';
 import {
   DetachementCommandeService,
@@ -89,8 +89,10 @@ import {
 } from 'src/modules/course/services/detachement-commande.service';
 import { quitteLaLivraison } from 'src/modules/course/helpers/detachement-commande.rules';
 import {
+  CanalOffre,
   ajouterAuEt,
   canalDeSaisie,
+  canalDesOffres,
   conditionsFiltreSource,
   libelleSource,
 } from '../helpers/canal-commande.rules';
@@ -367,7 +369,8 @@ export class OrderService {
         lat: addressData.latitude,
         long: addressData.longitude,
         restaurant,
-        channel: 'APP',
+        // Application et site : offres « App uniquement » et « Les deux ».
+        channel: canalDesOffres({ channel: canal }),
         orderAmount: netAmount,
         customerId: customerData.customer_id,
         dishIds,
@@ -921,7 +924,9 @@ export class OrderService {
         lat: addressData.latitude,
         long: addressData.longitude,
         restaurant,
-        channel: 'CALL_CENTER',
+        // Les offres suivent le canal de la commande, celui écrit plus bas :
+        // personnel → centre d'appels ; ancienne route client → application.
+        channel: canalDesOffres({ channel: canalDeSaisie(user_id, req.user as User | undefined) }),
         orderAmount: netAmount,
         customerId: customerData.customer_id,
         dishIds: items.map((item) => item.dish_id),
@@ -4572,6 +4577,26 @@ export class OrderService {
     };
   }
 
+  /**
+   * Canal des offres d'un aperçu des frais (`canalDeLApercu`) : l'application
+   * pour un client ou un invité, le centre d'appels pour le personnel.
+   *
+   * La commande n'est lue que pour le personnel qui en MODIFIE une : ses
+   * offres restent celles du canal où elle est née. Commande introuvable :
+   * traitée comme une nouvelle commande du personnel.
+   */
+  private async canalDeLApercu(principal?: Customer | User, orderId?: string): Promise<CanalOffre> {
+    const personnel = !!principal && 'role' in principal;
+    const commande =
+      personnel && orderId
+        ? await this.prisma.order.findUnique({
+            where: { id: orderId },
+            select: { channel: true, auto: true },
+          })
+        : null;
+    return canalDeLApercu(principal, commande);
+  }
+
   // Obtenir les frais de livraison, API utilisée avant de passer la commande
   /**
    * Tout ce qu'il faut pour la page qui fait vérifier son adresse au client
@@ -4592,7 +4617,7 @@ export class OrderService {
       lat: body.lat,
       long: body.long,
       restaurant,
-      channel: 'APP',
+      channel: await this.canalDeLApercu(principal, body.order_id),
       orderAmount: body.order_amount ?? 0,
       customerId: clientDeLApercu(principal, body.customer_id),
       dishIds: body.dish_ids,
@@ -4656,7 +4681,7 @@ export class OrderService {
       lat: body.lat,
       long: body.long,
       restaurant,
-      channel: 'APP',
+      channel: await this.canalDeLApercu(principal, body.order_id),
       orderAmount: body.order_amount ?? 0,
       customerId: clientDeLApercu(principal, body.customer_id),
       dishIds: body.dish_ids,

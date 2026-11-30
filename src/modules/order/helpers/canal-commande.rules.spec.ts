@@ -13,6 +13,7 @@ import {
   SOURCES_COMMANDE,
   ajouterAuEt,
   canalDeSaisie,
+  canalDesOffres,
   conditionSource,
   conditionsFiltreSource,
   libelleSource,
@@ -164,5 +165,42 @@ describe('filtre « source » : site, appli, téléphone', () => {
     const liste: Prisma.OrderWhereInput = { AND: [{ paied: true }], OR: [{ auto: true }] };
     ajouterAuEt(liste, [{ auto: false }]);
     expect(liste).toEqual({ AND: [{ paied: true }, { auto: false }], OR: [{ auto: true }] });
+  });
+});
+
+/**
+ * Signalement du 30/11 : une offre « App uniquement » rendait gratuite la
+ * livraison des commandes saisies par le personnel.
+ */
+describe('canalDesOffres', () => {
+  it("application et site : les offres de l'application", () => {
+    expect(canalDesOffres({ channel: OrderChannel.APP })).toBe('APP');
+    expect(canalDesOffres({ channel: OrderChannel.WEB })).toBe('APP');
+  });
+
+  it("centre d'appels et comptoir : les offres du centre d'appels", () => {
+    expect(canalDesOffres({ channel: OrderChannel.CALL_CENTER })).toBe('CALL_CENTER');
+    expect(canalDesOffres({ channel: OrderChannel.RESTAURANT })).toBe('CALL_CENTER');
+  });
+
+  it("le canal de naissance prime sur une reprise par le personnel", () => {
+    // Commande de l'application reprise au téléphone : `auto` repasse à faux,
+    // `channel` reste APP.
+    expect(canalDesOffres({ channel: OrderChannel.APP, auto: false })).toBe('APP');
+    expect(canalDesOffres({ channel: OrderChannel.CALL_CENTER, auto: true })).toBe('CALL_CENTER');
+  });
+
+  it("commande d'avant le canal : `auto` tranche", () => {
+    expect(canalDesOffres({ channel: null, auto: true })).toBe('APP');
+    expect(canalDesOffres({ channel: null, auto: false })).toBe('CALL_CENTER');
+    expect(canalDesOffres({})).toBe('APP');
+  });
+
+  it('suit le canal écrit à la création, pour chaque auteur', () => {
+    const canal = (user_id: string | undefined, type?: UserType) =>
+      canalDesOffres({ channel: canalDeSaisie(user_id, type ? { type } : undefined) });
+    expect(canal(undefined)).toBe('APP');
+    expect(canal('u1', UserType.BACKOFFICE)).toBe('CALL_CENTER');
+    expect(canal('u1', UserType.RESTAURANT)).toBe('CALL_CENTER');
   });
 });
