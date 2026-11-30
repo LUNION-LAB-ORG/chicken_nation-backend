@@ -46,6 +46,16 @@ export interface ApplicableDeliveryOffer {
   discount: number;
 }
 
+/**
+ * Offre que le panier n'atteint pas encore (30/11) : toutes ses conditions
+ * sont remplies, SAUF le minimum de commande. `manque` : ce qu'il reste à
+ * ajouter au panier, en francs. Sert à la jauge du panier (« encore 1 500 F
+ * pour la livraison offerte »).
+ */
+export interface OffreLivraisonProche extends ApplicableDeliveryOffer {
+  manque: number;
+}
+
 /** Un palier de prix imposé, tel qu'enregistré dans `price_tiers`. */
 interface PalierPrixImpose {
   max_km: number;
@@ -337,6 +347,19 @@ export class DeliveryOfferService {
   async findApplicableOffer(
     ctx: DeliveryOfferContext,
   ): Promise<ApplicableDeliveryOffer | null> {
+    return (await this.findOffers(ctx)).applicable;
+  }
+
+  /**
+   * L'offre qui s'applique au panier (`applicable`, la règle de toujours), et
+   * celle que le panier n'atteint pas encore (`proche`, 30/11) : la même
+   * lecture, où le minimum de commande est la seule condition manquante.
+   * `proche` n'est rendue que si elle ferait payer MOINS que ce que le client
+   * paie déjà ; à égalité de gain, celle qui demande le moins.
+   */
+  async findOffers(
+    ctx: DeliveryOfferContext,
+  ): Promise<{ applicable: ApplicableDeliveryOffer | null; proche: OffreLivraisonProche | null }> {
     const now = ctx.now ?? new Date();
 
     const offers = await this.prisma.deliveryOffer.findMany({
@@ -394,6 +417,7 @@ export class DeliveryOfferService {
     ).padStart(2, '0')}`;
 
     let best: ApplicableDeliveryOffer | null = null;
+    const proches: OffreLivraisonProche[] = [];
 
     for (const offer of offers) {
       // Restaurant ciblé
@@ -403,10 +427,12 @@ export class DeliveryOfferService {
       ) {
         continue;
       }
-      // Montant minimum
-      if (offer.min_order_amount && ctx.orderAmount < offer.min_order_amount) {
-        continue;
-      }
+      // Montant minimum. Non atteint : l'offre ne s'applique pas, mais si
+      // tout le reste convient elle est « proche » (jauge du panier).
+      const manque =
+        offer.min_order_amount && ctx.orderAmount < offer.min_order_amount
+          ? Math.ceil(offer.min_order_amount - ctx.orderAmount)
+          : 0;
       // Menus et catégories : un seul plat concerné suffit.
       if (offer.dish_ids.length > 0 || offer.category_ids.length > 0) {
         const plats = await resolvePlats();
@@ -500,13 +526,25 @@ export class DeliveryOfferService {
       if (!estPrixImpose && discount <= 0) continue;
       if (estPrixImpose && newFee === ctx.baseFee) continue;
 
+      if (manque > 0) {
+        proches.push({ offer, newFee, discount, manque });
+        continue;
+      }
+
       // Meilleur = frais le plus bas ; à égalité on garde le 1er (priorité desc).
       if (!best || newFee < best.newFee) {
         best = { offer, newFee, discount };
       }
     }
 
-    return best;
+    // Une offre proche n'intéresse le client que si elle baisse ce qu'il paie.
+    const aPayer = best ? best.newFee : ctx.baseFee;
+    const proche =
+      proches
+        .filter((p) => p.newFee < aPayer)
+        .sort((a, b) => a.manque - b.manque || a.newFee - b.newFee)[0] ?? null;
+
+    return { applicable: best, proche };
   }
 
   /** Enregistre l'utilisation d'une offre (INACTIVE à la création, ACTIVE au paiement). */

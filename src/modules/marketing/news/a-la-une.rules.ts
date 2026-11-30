@@ -289,6 +289,17 @@ export function conditionsOffreLivraison(offre: OffreLivraisonLue): string[] {
   return lignes;
 }
 
+/**
+ * Ce que dit la jauge du panier d'une offre de livraison que le panier
+ * n'atteint pas encore : ce qu'il reste à ajouter, et ce que la livraison
+ * coûtera alors.
+ */
+export function phraseOffreProche(manque: number, montant: number): string {
+  return montant <= 0
+    ? `Encore ${francs(manque)} pour la livraison offerte`
+    : `Encore ${francs(manque)} pour une livraison à ${francs(montant)}`;
+}
+
 const minutes = (hhmm: string): number => {
   const [h, m] = hhmm.split(':').map(Number);
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);

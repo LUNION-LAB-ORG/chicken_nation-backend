@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { DeliveryService, LoyaltyLevel } from '@prisma/client';
+import { DeliveryOffer, DeliveryService, LoyaltyLevel } from '@prisma/client';
 import { JsonValue } from '@prisma/client/runtime/library';
 import { SettingsService } from 'src/modules/settings/settings.service';
 import { GenerateDataService } from 'src/common/services/generate-data.service';
@@ -55,6 +55,29 @@ export interface DeliveryFeeResult {
   offer_id?: string;
   offer_name?: string;
   original_montant?: number; // frais avant offre
+  /**
+   * Fin de l'offre appliquée (ISO) : sa date de fin, ou la fin de son créneau
+   * du jour si elle vient plus tôt (30/11). L'appli s'en sert pour écrire
+   * jusqu'à quand l'offre vaut.
+   */
+  offer_end?: string;
+  /**
+   * Offre que le panier n'atteint pas encore (30/11) : tout convient sauf le
+   * minimum de commande. `manque` : ce qu'il reste à ajouter, en francs.
+   * `montant` : les frais une fois l'offre obtenue. Absente quand aucune
+   * offre proche ne ferait payer moins.
+   */
+  offre_proche?: {
+    id: string;
+    nom: string;
+    /** « Encore 1 500 F pour la livraison offerte », prêt à afficher. */
+    phrase: string;
+    pastille: string;
+    minimum: number;
+    manque: number;
+    montant: number;
+    fin: string;
+  };
   discount?: number; // montant offert sur le frais
 }
 
@@ -109,6 +132,15 @@ export const DELIVERY_FEE_SETTING_KEYS = {
  * (createv2). Une seule implémentation → aucune divergence affichage↔débit.
  * Pas de cache : tout changement backoffice est effectif immédiatement.
  */
+import { creneauLivraison, pastilleOffreLivraison, phraseOffreProche } from 'src/modules/marketing/news/a-la-une.rules';
+
+/** Fin d'une offre de livraison à cet instant : fin de son créneau du jour, au plus tard sa date de fin. */
+function finDeLOffre(offre: DeliveryOffer, maintenant = new Date()): string {
+  const creneau = creneauLivraison(offre, maintenant).fin;
+  const fin = creneau && creneau.getTime() < offre.expiration_date.getTime() ? creneau : offre.expiration_date;
+  return fin.toISOString();
+}
+
 @Injectable()
 export class DeliveryFeeHelper {
   private readonly logger = new Logger(DeliveryFeeHelper.name);
@@ -502,7 +534,7 @@ export class DeliveryFeeHelper {
 
     // Meilleure offre de livraison active (gratuite / % / fixe), si contexte fourni.
     if (channel && orderAmount != null) {
-      const applicable = await this.deliveryOfferService.findApplicableOffer({
+      const { applicable, proche } = await this.deliveryOfferService.findOffers({
         baseFee: result.montant,
         // Les offres à prix imposé raisonnent par palier de distance. On leur
         // donne la distance EXACTE : l'arrondi au kilomètre ferait basculer de
@@ -523,6 +555,23 @@ export class DeliveryFeeHelper {
           discount: applicable.discount,
           offer_id: applicable.offer.id,
           offer_name: applicable.offer.name,
+          offer_end: finDeLOffre(applicable.offer),
+        };
+      }
+      // Jauge du panier (30/11) : l'offre que quelques francs de plus ouvriraient.
+      if (proche) {
+        result = {
+          ...result,
+          offre_proche: {
+            id: proche.offer.id,
+            nom: proche.offer.name,
+            phrase: phraseOffreProche(proche.manque, proche.newFee),
+            pastille: pastilleOffreLivraison(proche.offer),
+            minimum: proche.offer.min_order_amount ?? 0,
+            manque: proche.manque,
+            montant: proche.newFee,
+            fin: finDeLOffre(proche.offer),
+          },
         };
       }
     }

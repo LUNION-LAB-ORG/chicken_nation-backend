@@ -19,6 +19,7 @@ import {
   lireEmplacements,
   pastilleCodePromo,
   pastilleOffreLivraison,
+  phraseOffreProche,
   versMiseEnAvant,
 } from './a-la-une.rules';
 
@@ -230,6 +231,13 @@ describe('conditions', () => {
   it('aucune phrase avec un tiret cadratin', () => {
     const toutes = [...conditionsCodePromo(code()), ...conditionsOffreLivraison(livraison({ days_of_week: ['monday'] }))];
     for (const ligne of toutes) expect(ligne).not.toMatch(/[–—]/);
+  });
+});
+
+describe('jauge du panier', () => {
+  it('ce qu’il reste à ajouter, et ce que la livraison coûtera alors', () => {
+    expect(lisible(phraseOffreProche(1500, 0))).toBe('Encore 1 500 F pour la livraison offerte');
+    expect(lisible(phraseOffreProche(500, 500))).toBe('Encore 500 F pour une livraison à 500 F');
   });
 });
 
