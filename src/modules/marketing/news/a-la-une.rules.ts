@@ -204,7 +204,7 @@ export function pastilleCodePromo(code: Pick<CodePromoLu, 'discount_type' | 'dis
 export function conditionsCodePromo(code: CodePromoLu): string[] {
   const lignes: string[] = [];
   if (code.min_order_amount && code.min_order_amount > 0) {
-    lignes.push(`Minimum de commande : ${francs(code.min_order_amount)}`);
+    lignes.push(`Minimum de commande${INSECABLE}: ${francs(code.min_order_amount)}`);
   }
   if (code.target_type === TargetType.SPECIFIC_PRODUCTS) lignes.push('Sur une sélection de plats');
   if (code.target_type === TargetType.CATEGORIES) lignes.push('Sur une sélection de catégories');
@@ -272,7 +272,7 @@ export function conditionsOffreLivraison(offre: OffreLivraisonLue): string[] {
     if (paliers.length > 1) {
       lignes.push(
         paliers
-          .map((p) => `jusqu'à ${nombre(p.max_km)}${INSECABLE}km : ${p.price === 0 ? 'offerte' : francs(p.price)}`)
+          .map((p) => `jusqu'à ${nombre(p.max_km)}${INSECABLE}km${INSECABLE}: ${p.price === 0 ? 'offerte' : francs(p.price)}`)
           .join(', ')
           .replace(/^j/, 'J'),
       );
