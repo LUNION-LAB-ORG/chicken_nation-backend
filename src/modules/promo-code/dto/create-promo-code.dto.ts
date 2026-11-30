@@ -81,7 +81,7 @@ export class CreatePromoCodeDto {
   is_active?: boolean;
 
   @ApiPropertyOptional({
-    description: 'Code public : la vitrine « À la une » peut le montrer à tous les clients',
+    description: "À publier sur l'appli et le site : la vitrine « À la une » peut le montrer à tous les clients",
     default: false,
   })
   @IsOptional()

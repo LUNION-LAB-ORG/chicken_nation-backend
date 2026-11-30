@@ -88,7 +88,7 @@ export class NewsService {
             }
             if (!code.is_public) {
                 throw new BadRequestException(
-                    "Ce code promo n'est pas public. Cochez « Code public » dans « Codes promo » avant de l'annoncer.",
+                    "Ce code promo n'est pas à publier. Cochez « Publier sur l'appli et le site » dans « Codes promo » avant de l'annoncer.",
                 );
             }
         }
