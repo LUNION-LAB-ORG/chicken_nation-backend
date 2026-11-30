@@ -1,4 +1,4 @@
-import { IsArray, IsBoolean, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsArray, IsBoolean, IsDate, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DishAudience, OrderType, SpiceLevel } from '@prisma/client';
@@ -80,6 +80,20 @@ export class CreateDishDto {
   @IsNumber()
   @Transform(({ value }) => Number(value))
   promotion_price?: number;
+
+  @ApiPropertyOptional({
+    description:
+      'Fin de la promotion (ISO), facultative. À cette heure le plat revient à son prix habituel. Vide : pas de fin.',
+  })
+  @IsOptional()
+  @IsDate({ message: 'Fin de la promotion invalide' })
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === null || String(value).trim() === '') return null;
+    const date = new Date(String(value));
+    return Number.isNaN(date.getTime()) ? value : date;
+  })
+  promotion_ends_at?: Date | null;
 
   @ApiProperty({ description: 'ID de la catégorie', example: '123' })
   @IsNotEmpty()

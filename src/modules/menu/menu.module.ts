@@ -14,6 +14,7 @@ import { CategoryEvent } from './events/category.event';
 import { SupplementEvent } from './events/supplement.event';
 import { CategoryNotificationsTemplate } from './templates/category-notifications.template';
 import { DishNotificationsTemplate } from './templates/dish-notifications.template';
+import { DishPromotionTask } from './tasks/dish-promotion.task';
 
 @Module({
   imports: [],
@@ -30,6 +31,7 @@ import { DishNotificationsTemplate } from './templates/dish-notifications.templa
     DishListenerService,
     CategoryNotificationsTemplate,
     DishNotificationsTemplate,
+    DishPromotionTask,
   ],
   exports: [DishService, DishOptionService],
 })

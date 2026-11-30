@@ -1641,6 +1641,10 @@ model Dish {
   available_from        String?           @db.VarChar
   available_until       String?           @db.VarChar
   promotion_price       Float?
+  /// Fin de la promotion (30/11), facultative. À cette heure, une tâche remet
+  /// `is_promotion` à faux : le prix réduit cesse, sans rien changer à la règle
+  /// qui décide du prix facturé (`is_promotion` et un prix réduit).
+  promotion_ends_at     DateTime?         @db.Timestamp(6)
   category_id           String            @db.Uuid
   cooking_time          Int?              @db.Integer // en minutes
   private               Boolean           @default(false)

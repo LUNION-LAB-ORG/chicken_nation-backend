@@ -3,6 +3,7 @@ import { estUuid, parIdentifiantOuReference } from 'src/common/utils/identifiant
 import { Customer, EntityStatus, OrderStatus, Prisma, SpiceLevel, User } from '@prisma/client';
 import type { Request } from 'express';
 import { AudienceContext, composableClause, dishAudienceClause, litCapaciteComposable } from '../utils/dish-audience.util';
+import { finDePromotionEnregistree } from '../utils/promotion-plat.rules';
 import { porteeCategorie } from '../utils/vitrine-promotions.util';
 import { QueryResponseDto } from 'src/common/dto/query-response.dto';
 import { PrismaService } from 'src/database/services/prisma.service';
@@ -211,6 +212,8 @@ export class DishService {
     const dish = await this.prisma.dish.create({
       data: {
         ...dishData,
+        // Fin de la promotion (30/11) : effacée hors promotion, refusée si déjà passée.
+        ...finDePromotionEnregistree(dishData, new Date()),
         image: uploadResult?.key ?? dishData.image,
         entity_status: EntityStatus.ACTIVE,
         reference: this.generateDataService.generateReference(dishData.name),
@@ -465,6 +468,8 @@ export class DishService {
       where: { id: dish.id },
       data: {
         ...dishData,
+        // Fin de la promotion (30/11) : effacée hors promotion, refusée si déjà passée.
+        ...finDePromotionEnregistree(dishData, new Date()),
         image: uploadResult?.key ?? dishData.image,
       },
     });
