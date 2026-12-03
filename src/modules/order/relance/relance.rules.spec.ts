@@ -5,6 +5,7 @@
  */
 import { PaiementStatus } from '@prisma/client';
 import {
+  ACTIVITE_PAIEMENT_MINUTES,
   BrouillonLu,
   CommandeEffectiveLue,
   FENETRE_HEURES,
@@ -87,16 +88,29 @@ const classer = (
 ) => classerBrouillons({ brouillons, effectives, maintenant: MAINTENANT, regles, moi });
 
 describe('classerBrouillons', () => {
-  it('1. brouillon de 2 min : en cours de paiement, aucune alerte', () => {
+  it('1. brouillon de 2 min : à relancer tout de suite, le son attend la fin du délai', () => {
     const b = brouillon(2);
     const { groupes } = classer([b]);
     expect(groupes).toHaveLength(1);
-    expect(groupes[0].etat).toBe('EN_COURS');
+    expect(groupes[0].etat).toBe('A_RELANCER');
+    expect(groupes[0].son_le).toEqual(dans(REGLES.delai_minutes - 2));
   });
 
-  it('2. brouillon de 4 min : à relancer', () => {
+  it('1 bis. brouillon créé à l’instant : déjà à relancer, avec ses actions', () => {
+    const { groupes } = classer([brouillon(0)]);
+    expect(groupes[0]).toEqual(expect.objectContaining({ etat: 'A_RELANCER', son_le: dans(REGLES.delai_minutes) }));
+  });
+
+  it('1 ter. pris avant la fin du délai : pris, plus aucun son prévu', () => {
+    const b = brouillon(1, { relance: relance({ pris_par_id: AWA, prise_expire_le: dans(9) }) });
+    const { groupes } = classer([b]);
+    expect(groupes[0]).toEqual(expect.objectContaining({ etat: 'PRIS', son_le: null, echeance: dans(9) }));
+  });
+
+  it('2. brouillon de 4 min : à relancer, le son est dû', () => {
     const { groupes } = classer([brouillon(4)]);
     expect(groupes[0].etat).toBe('A_RELANCER');
+    expect(groupes[0].son_le).toBeNull();
   });
 
   it('3. brouillon de 4 h : absent (hors fenêtre)', () => {
@@ -174,18 +188,20 @@ describe('classerBrouillons', () => {
     expect(classer([a, b]).groupes).toHaveLength(2);
   });
 
-  it('9. deux paniers (9 min et 1 min) : le client réessaie, groupe en cours', () => {
+  it('9. deux paniers (9 min et 1 min) : le client réessaie, le son repart du plus récent', () => {
     const { groupes } = classer([brouillon(9), brouillon(1)]);
     expect(groupes).toHaveLength(1);
-    expect(groupes[0].etat).toBe('EN_COURS');
+    expect(groupes[0].etat).toBe('A_RELANCER');
+    expect(groupes[0].son_le).toEqual(dans(REGLES.delai_minutes - 1));
   });
 
-  it('9 bis. paiement tenté il y a 1 min sur un vieux panier : en cours', () => {
+  it('9 bis. paiement tenté il y a 1 min sur un vieux panier : le son repart de ce paiement', () => {
     const b = brouillon(20, {
       paiements: [{ status: PaiementStatus.FAILED, amount: 5050, total: 5050, created_at: ilYa(1) }],
     });
     const { groupes, prochaineEcheance } = classer([b]);
-    expect(groupes[0].etat).toBe('EN_COURS');
+    expect(groupes[0].etat).toBe('A_RELANCER');
+    expect(groupes[0].son_le).toEqual(dans(REGLES.delai_minutes - 1));
     expect(prochaineEcheance).toEqual(dans(REGLES.delai_minutes - 1));
   });
 
@@ -268,8 +284,8 @@ describe('classerBrouillons', () => {
     expect(classer([brouillon(5, { customer_id: 'x', phone: '0799999999' })]).groupes[0].signaux.paiement_refuse).toBe(false);
   });
 
-  it('14. prochaine échéance : la plus proche des passages au délai et des fins de prise', () => {
-    const enCours = brouillon(1, { customer_id: 'c-1', phone: '0700000011' }); // à relancer dans 2 min
+  it('14. prochaine échéance : la plus proche des sons dus et des fins de prise', () => {
+    const enCours = brouillon(1, { customer_id: 'c-1', phone: '0700000011' }); // son dans 2 min
     const pris = brouillon(9, {
       customer_id: 'c-2',
       phone: '0700000022',
@@ -281,14 +297,14 @@ describe('classerBrouillons', () => {
     expect(classer([aRelancer]).prochaineEcheance).toBeNull();
   });
 
-  it("ordre de l'écran : mes prises, à relancer (plus ancien d'abord), prises des collègues, en cours", () => {
+  it("ordre de l'écran : mes prises, à relancer (plus ancien d'abord, panier tout juste créé compris), prises des collègues", () => {
     const enCours = brouillon(1, { customer_id: 'c-1', phone: '0700000011' });
     const priseYao = brouillon(20, { customer_id: 'c-2', phone: '0700000022', relance: relance({ pris_par_id: YAO, prise_expire_le: dans(5) }) });
     const recent = brouillon(5, { customer_id: 'c-3', phone: '0700000033' });
     const ancien = brouillon(40, { customer_id: 'c-4', phone: '0700000044' });
     const priseAwa = brouillon(15, { customer_id: 'c-5', phone: '0700000055', relance: relance({ pris_par_id: AWA, prise_expire_le: dans(5) }) });
     const ordre = classer([enCours, priseYao, recent, ancien, priseAwa]).groupes.map((g) => g.cle);
-    expect(ordre).toEqual([priseAwa.id, ancien.id, recent.id, priseYao.id, enCours.id]);
+    expect(ordre).toEqual([priseAwa.id, ancien.id, recent.id, enCours.id, priseYao.id]);
   });
 });
 
@@ -316,9 +332,10 @@ describe('classerBrouillons : paniers annulés par le client (01/10)', () => {
     expect(groupes[0].signaux.annulee_par_client).toEqual({ le: ilYa(2) });
   });
 
-  it('même délai : annulé 1 min après sa création, il reste en cours jusqu’au délai', () => {
+  it('même délai : annulé 1 min après sa création, à relancer tout de suite, le son attend le délai', () => {
     const { groupes } = classer([annule(2, 1)]);
-    expect(groupes[0].etat).toBe('EN_COURS');
+    expect(groupes[0].etat).toBe('A_RELANCER');
+    expect(groupes[0].son_le).toEqual(dans(REGLES.delai_minutes - 2));
     expect(groupes[0].echeance).toEqual(dans(REGLES.delai_minutes - 2));
   });
 
@@ -386,19 +403,21 @@ describe('classerBrouillons : commandes du site à payer à la livraison (19/10)
   const enLigne = (minutes: number, surcharge: Partial<BrouillonLu> = {}) =>
     brouillon(minutes, { auto: true, status: 'PENDING', paied: false, payment_method: 'ONLINE', channel: 'APP', ...surcharge });
 
-  it('à relancer dès sa création : jamais « paiement en cours », aucune échéance', () => {
+  it('à relancer dès sa création, et elle sonne tout de suite : aucun délai, aucune échéance', () => {
     const b = aConfirmer(0);
     const { groupes, prochaineEcheance } = classer([b]);
     expect(groupes).toHaveLength(1);
-    expect(groupes[0]).toEqual(expect.objectContaining({ etat: 'A_RELANCER', a_confirmer: true, echeance: null }));
+    expect(groupes[0]).toEqual(
+      expect.objectContaining({ etat: 'A_RELANCER', a_confirmer: true, son_le: null, echeance: null }),
+    );
     expect(prochaineEcheance).toBeNull();
   });
 
-  it('même un paiement tenté à l’instant ne la met pas en cours', () => {
+  it('même un paiement tenté à l’instant ne retarde pas son son', () => {
     const b = aConfirmer(10, {
       paiements: [{ status: PaiementStatus.FAILED, amount: 5050, total: 5050, created_at: ilYa(1) }],
     });
-    expect(classer([b]).groupes[0].etat).toBe('A_RELANCER');
+    expect(classer([b]).groupes[0]).toEqual(expect.objectContaining({ etat: 'A_RELANCER', son_le: null }));
   });
 
   it('plus de 3 h, ou plus d’un jour : toujours listée', () => {
@@ -503,16 +522,21 @@ describe('classerBrouillons : commandes du site à payer à la livraison (19/10)
     expect(prochaineEcheance).toBeNull();
   });
 
-  it('annulée par le client, un paiement lancé à l’instant sur un autre panier du groupe : en cours, depuis ce paiement', () => {
+  it('annulée par le client, un paiement lancé à l’instant sur un autre panier du groupe : le son attend, depuis ce paiement', () => {
     const panier = enLigne(30, {
       paiements: [{ status: PaiementStatus.PENDING, amount: 5050, total: 5050, created_at: ilYa(2) }],
     });
     const annulee = aConfirmer(1, { status: 'CANCELLED', entity_status: 'DELETED', cancelled_by: 'client', cancelled_at: ilYa(0.5) });
     const { groupes } = classer([panier, annulee]);
     expect(groupes).toHaveLength(1);
-    // Le client paie peut-être l'autre panier : on attend la fin du délai compté depuis CE paiement.
+    // Le client paie peut-être l'autre panier : le son attend la fin du délai compté depuis CE paiement.
     expect(groupes[0]).toEqual(
-      expect.objectContaining({ cle: annulee.id, etat: 'EN_COURS', echeance: dans(REGLES.delai_minutes - 2) }),
+      expect.objectContaining({
+        cle: annulee.id,
+        etat: 'A_RELANCER',
+        son_le: dans(REGLES.delai_minutes - 2),
+        echeance: dans(REGLES.delai_minutes - 2),
+      }),
     );
   });
 
@@ -537,7 +561,7 @@ describe('classerBrouillons : commandes du site à payer à la livraison (19/10)
     }
   });
 
-  it('ordre : mes prises, à confirmer, à relancer, prises des collègues, en cours ; à rang égal, plus ancien d’abord', () => {
+  it('ordre : mes prises, à confirmer, à relancer, prises des collègues ; à rang égal, plus ancien d’abord', () => {
     const enCours = enLigne(1, { customer_id: 'c-1', phone: '0700000011' });
     const priseYao = enLigne(20, { customer_id: 'c-2', phone: '0700000022', relance: relance({ pris_par_id: YAO, prise_expire_le: dans(5) }) });
     const ancien = enLigne(40, { customer_id: 'c-4', phone: '0700000044' });
@@ -557,9 +581,9 @@ describe('classerBrouillons : commandes du site à payer à la livraison (19/10)
       confirmerAncienne.id,
       confirmerRecente.id,
       ancien.id,
+      enCours.id,
       priseYao.id,
       confirmerPriseYao.id,
-      enCours.id,
     ]);
   });
 
@@ -601,16 +625,31 @@ describe('classerBrouillons : commandes du site à payer à la livraison (19/10)
     const annule = enLigne(1, { status: 'CANCELLED', entity_status: 'DELETED', cancelled_by: 'client', cancelled_at: ilYa(1) });
     expect(classer([tete, annule]).groupes[0].signaux.paiement_en_ligne_en_cours).toBeNull();
     expect(classer([tete, aConfirmer(1)]).groupes[0].signaux.paiement_en_ligne_en_cours).toBeNull();
-    // Tête en ligne : c'est l'état du groupe qui le dit (EN_COURS), comme avant.
+    // Tête en ligne : c'est le délai du son qui le dit (`son_le`), pas ce signal.
     const g = classer([enLigne(1), enLigne(10)]).groupes[0];
-    expect(g.etat).toBe('EN_COURS');
+    expect(g).toEqual(expect.objectContaining({ etat: 'A_RELANCER', son_le: dans(REGLES.delai_minutes - 1) }));
     expect(g.signaux.paiement_en_ligne_en_cours).toBeNull();
   });
 
-  it('non-régression : un panier en ligne seul garde délai, fenêtre, tête et signaux d’avant', () => {
+  it('son réglé à 0 : le signal « paiement en ligne en cours » reste, 1 min 30 au moins', () => {
+    const sansDelai = lireRegles({ [RELANCE_SETTINGS.DELAI_MINUTES]: '0' });
+    const tete = aConfirmer(5);
+    const panier = enLigne(1, { channel: 'WEB' });
+    expect(classer([tete, panier], [], AWA, sansDelai).groupes[0].signaux.paiement_en_ligne_en_cours).toEqual({
+      reference: panier.reference,
+      jusqua: dans(ACTIVITE_PAIEMENT_MINUTES - 1),
+    });
+  });
+
+  it('non-régression : un panier en ligne seul garde délai (pour le son), fenêtre, tête et signaux d’avant', () => {
     const jeune = enLigne(2);
     expect(classer([jeune]).groupes[0]).toEqual(
-      expect.objectContaining({ etat: 'EN_COURS', a_confirmer: false, echeance: dans(REGLES.delai_minutes - 2) }),
+      expect.objectContaining({
+        etat: 'A_RELANCER',
+        a_confirmer: false,
+        son_le: dans(REGLES.delai_minutes - 2),
+        echeance: dans(REGLES.delai_minutes - 2),
+      }),
     );
     expect(classer([enLigne(FENETRE_HEURES * 60 + 1)]).groupes).toEqual([]);
     const ancien = enLigne(6);
@@ -632,12 +671,13 @@ describe('réglages', () => {
     });
     expect(
       lireRegles({
-        [RELANCE_SETTINGS.DELAI_MINUTES]: '0',
+        [RELANCE_SETTINGS.DELAI_MINUTES]: '31',
         [RELANCE_SETTINGS.DUREE_PRISE_MINUTES]: 'dix',
         [RELANCE_SETTINGS.RAPPEL_MINUTES]: '61',
       }),
     ).toEqual(lireRegles({}));
     expect(lireRegles({ [RELANCE_SETTINGS.DELAI_MINUTES]: '2.7' }).delai_minutes).toBe(1.5);
+    expect(lireRegles({ [RELANCE_SETTINGS.DELAI_MINUTES]: '-1' }).delai_minutes).toBe(1.5);
     // Les autres réglages restent des minutes entières.
     expect(lireRegles({ [RELANCE_SETTINGS.DUREE_PRISE_MINUTES]: '10.5' }).duree_prise_minutes).toBe(10);
     expect(lireRegles({ [RELANCE_SETTINGS.RAPPEL_MINUTES]: '' }).rappel_minutes).toBe(5);
@@ -657,16 +697,28 @@ describe('réglages', () => {
     expect(lireRegles({ [RELANCE_SETTINGS.DELAI_MINUTES]: '1,5' }).delai_minutes).toBe(1.5);
   });
 
-  it('sans réglage : appel conseillé 1 min 30 après la commande', () => {
+  it('sans réglage : le son retentit 1 min 30 après la commande', () => {
     const defaut = lireRegles({});
     const jeune = classer([brouillon(1)], [], AWA, defaut);
-    expect(jeune.groupes[0]).toEqual(expect.objectContaining({ etat: 'EN_COURS', echeance: dans(0.5) }));
-    expect(classer([brouillon(2)], [], AWA, defaut).groupes[0].etat).toBe('A_RELANCER');
+    expect(jeune.groupes[0]).toEqual(expect.objectContaining({ etat: 'A_RELANCER', son_le: dans(0.5), echeance: dans(0.5) }));
+    expect(classer([brouillon(2)], [], AWA, defaut).groupes[0]).toEqual(
+      expect.objectContaining({ etat: 'A_RELANCER', son_le: null }),
+    );
   });
 
-  it('le délai réglé décide du passage en relance', () => {
+  it('le délai réglé décide du moment du son, jamais de l’état', () => {
     const regles = lireRegles({ [RELANCE_SETTINGS.DELAI_MINUTES]: '10' });
-    expect(classer([brouillon(6)], [], AWA, regles).groupes[0].etat).toBe('EN_COURS');
+    expect(classer([brouillon(6)], [], AWA, regles).groupes[0]).toEqual(
+      expect.objectContaining({ etat: 'A_RELANCER', son_le: dans(4) }),
+    );
+  });
+
+  it('délai réglé à 0 : accepté, le son part dès la création du panier', () => {
+    const regles = lireRegles({ [RELANCE_SETTINGS.DELAI_MINUTES]: '0' });
+    expect(regles.delai_minutes).toBe(0);
+    expect(classer([brouillon(0)], [], AWA, regles).groupes[0]).toEqual(
+      expect.objectContaining({ etat: 'A_RELANCER', son_le: null, echeance: null }),
+    );
   });
 });
 

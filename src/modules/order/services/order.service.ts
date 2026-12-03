@@ -606,6 +606,9 @@ export class OrderService {
     // reçoit qu'une charge réduite. createv2 est le seul chemin qui crée des
     // brouillons.
     this.orderWebSocketService.emitOrderCreated(order, { brouillon: estBrouillon(order) });
+    // À relancer dès maintenant (03/12) : le centre d'appels voit le panier et
+    // ses actions tout de suite ; le son, lui, suit le délai des Paramètres.
+    if (estBrouillon(order)) void this.orderRelance.surCreation(order.id);
 
     // Paiement en ligne bloqué : la commande est enregistrée (elle sonnera dans
     // « À relancer »), mais le client ne peut pas la payer. La réponse reste un

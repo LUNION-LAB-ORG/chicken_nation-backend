@@ -89,6 +89,8 @@ function monter({
     reward: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   };
   const greffes = {
+    // Panier créé : le centre d'appels est prévenu tout de suite (03/12).
+    orderRelance: { surCreation: jest.fn().mockResolvedValue(undefined) },
     prisma: {
       $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
       reward: { findMany: jest.fn().mockResolvedValue([]) },
@@ -198,6 +200,8 @@ describe('OrderService.createv2 : à payer à la réception, APRÈS CONFIRMATION
     expect(m.orderEvent.orderCreatedEvent).toHaveBeenCalledWith(expect.objectContaining({ brouillon: true }));
     // Socket : charge réduite au back office, rien vers la salle du restaurant.
     expect(m.orderWebSocketService.emitOrderCreated).toHaveBeenCalledWith(commande, { brouillon: true });
+    // À relancer dès la création (03/12) : le centre d'appels est prévenu tout de suite.
+    expect(m.orderRelance.surCreation).toHaveBeenCalledWith(commande.id);
     // Contrôle « une seule à la fois » sur ce client et cette règle.
     expect(m.prisma.order.findFirst.mock.calls[0][0].where).toEqual({ customer_id: CLIENT, ...A_CONFIRMER_WHERE });
   });
@@ -221,6 +225,8 @@ describe('OrderService.createv2 : à payer à la réception, APRÈS CONFIRMATION
     expect(estBrouillon(commande)).toBe(true);
     expect(m.orderEvent.orderCreatedEvent).toHaveBeenCalledWith(expect.objectContaining({ brouillon: true }));
     expect(m.orderWebSocketService.emitOrderCreated).toHaveBeenCalledWith(commande, { brouillon: true });
+    // À relancer dès la création (03/12) : le centre d'appels est prévenu tout de suite.
+    expect(m.orderRelance.surCreation).toHaveBeenCalledWith(commande.id);
   });
 
   it('à emporter ou sur place à payer au restaurant, quand le réglage le permet : à confirmer aussi', async () => {
@@ -312,6 +318,8 @@ describe('OrderService.createv2 : à payer à la réception, DIRECTE', () => {
     expect(estBrouillon(commande)).toBe(false);
     expect(m.orderEvent.orderCreatedEvent).toHaveBeenCalledWith(expect.objectContaining({ brouillon: false }));
     expect(m.orderWebSocketService.emitOrderCreated).toHaveBeenCalledWith(commande, { brouillon: false });
+    // Commande effective : rien à relancer.
+    expect(m.orderRelance.surCreation).not.toHaveBeenCalled();
   });
 
   it('site : même parcours, la commande n’attend plus le centre d’appels', async () => {
@@ -537,6 +545,8 @@ describe('OrderService.updateStatus : annulation conditionnée à « à confirme
       notificationSetting: { findUnique: jest.fn().mockResolvedValue(null) },
     };
     const greffes = {
+      // Panier créé : le centre d'appels est prévenu tout de suite (03/12).
+      orderRelance: { surCreation: jest.fn().mockResolvedValue(undefined) },
       prisma,
       findById: jest.fn().mockResolvedValue(commande),
       orderHelper: {
@@ -678,6 +688,8 @@ describe('OrderService.createv2 : paiement en ligne bloqué (30/11)', () => {
       // Ni « Nouvelle commande » au restaurant ni socket vers sa salle.
       expect(m.orderEvent.orderCreatedEvent).toHaveBeenCalledWith(expect.objectContaining({ brouillon: true }));
       expect(m.orderWebSocketService.emitOrderCreated).toHaveBeenCalledWith(expect.anything(), { brouillon: true });
+      // Paiement bloqué : le panier est à relancer tout de suite, avec ses actions (03/12).
+      expect(m.orderRelance.surCreation).toHaveBeenCalledTimes(1);
     },
   );
 

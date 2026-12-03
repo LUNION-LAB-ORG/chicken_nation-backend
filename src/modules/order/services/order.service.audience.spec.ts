@@ -54,6 +54,8 @@ function monterV2({ client = clientStandard, rewards = [] as Record<string, unkn
     reward: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
   };
   const greffes = {
+    // Panier créé : le centre d'appels est prévenu tout de suite (03/12).
+    orderRelance: { surCreation: jest.fn().mockResolvedValue(undefined) },
     prisma: {
       $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
       reward: { findMany: jest.fn().mockResolvedValue(rewards) },
@@ -181,6 +183,8 @@ function monterV1({ offres = [] as { dish_id: string; quantity: number; price: n
     order: { create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'commande-1', ...data })) },
   };
   const greffes = {
+    // Panier créé : le centre d'appels est prévenu tout de suite (03/12).
+    orderRelance: { surCreation: jest.fn().mockResolvedValue(undefined) },
     prisma: {
       $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
       dish: { findMany: jest.fn().mockResolvedValue([{ name: 'Menu Prestige', composable: false }]) },

@@ -7,6 +7,9 @@
  * `GET /orders/relances`.
  *
  * Émetteurs, et eux seuls :
+ *  - la création d'un panier non payé ou d'une commande à confirmer (03/12) :
+ *    il est à relancer tout de suite, la liste se relit sur tous les écrans,
+ *    rien ne sonne ;
  *  - les gestes d'agent (prise, libération, ignorer, rétablir,
  *    l'annulation d'une commande du site à payer à la livraison, et la
  *    confirmation d'un paiement KKiaPay resté sans suite) ;
@@ -20,6 +23,8 @@
 export const RELANCE_SOCKET_EVENT = 'relance:changed';
 
 export type MotifRelanceChanged =
+  /** Panier tout juste créé (03/12) : il s'affiche avec ses actions, sans son. */
+  | 'creation'
   | 'alerte'
   | 'prise'
   | 'liberation'

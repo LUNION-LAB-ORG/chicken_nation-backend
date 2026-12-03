@@ -13,7 +13,11 @@ import { OrderRelanceService } from '../services/order-relance.service';
  * d'appels (`relance:changed`, motif « alerte »). Le son vient de là, une fois
  * par panier, jamais d'une horloge de navigateur.
  *
- * Une tête de groupe à relancer sonne :
+ * Depuis le 03/12, un panier est à relancer dès sa création : le délai ne
+ * retarde plus que ce son (`son_le` du classement). Un agent qui prend le
+ * panier avant la fin du délai l'empêche de sonner.
+ *
+ * Une tête de groupe à relancer, dont le délai du son est passé, sonne :
  *  - si elle n'a jamais sonné (`alerte_le` nul) ;
  *  - ou si une prise « Je m'en occupe » a expiré sans traitement depuis sa
  *    dernière alerte (`prise_expire_le` échue et postérieure à `alerte_le`).
@@ -35,7 +39,10 @@ export class OrderRelanceTask {
   constructor(
     private readonly prisma: PrismaService,
     private readonly relances: OrderRelanceService,
-  ) {}
+  ) {
+    // Délai du son réglé à 0 : la création d'un panier demande un passage tout de suite.
+    this.relances.brancherPassage(() => this.alerter());
+  }
 
   @Cron('*/30 * * * * *')
   async alerter(): Promise<string[]> {
@@ -60,7 +67,7 @@ export class OrderRelanceTask {
     const { groupes } = classerBrouillons({ brouillons, effectives, maintenant, regles, moi: '' });
 
     const candidates = groupes
-      .filter((g) => g.etat === 'A_RELANCER' && doitAlerter(g.tete.relance, maintenant))
+      .filter((g) => g.etat === 'A_RELANCER' && !g.son_le && doitAlerter(g.tete.relance, maintenant))
       .map((g) => g.tete)
       .sort((a, b) => a.id.localeCompare(b.id));
     if (candidates.length === 0) return [];

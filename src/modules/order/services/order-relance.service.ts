@@ -186,7 +186,12 @@ export interface PaiementSignale {
 
 export interface GroupeRelance {
   cle: string;
-  etat: 'A_RELANCER' | 'PRIS' | 'EN_COURS';
+  etat: 'A_RELANCER' | 'PRIS';
+  /**
+   * Groupe à relancer dont le son n'est pas encore dû : instant (ISO) où il
+   * retentira si personne ne s'en occupe. `null` sinon (03/12).
+   */
+  son_le: string | null;
   /** La tête est une commande du site à payer à la livraison, à confirmer (19/10). */
   a_confirmer: boolean;
   tete: BrouillonLigne;
@@ -208,7 +213,7 @@ export interface GroupeRelance {
     commande_suivante: { reference: string; created_at: string } | null;
     /**
      * Tête à confirmer : un autre panier du groupe se paie peut-être en ligne
-     * en ce moment (créé ou paiement lancé il y a moins de `delai_minutes`).
+     * en ce moment (créé ou paiement lancé il y a moins de `delai_minutes`, 1 min 30 au moins).
      * `jusqua` en ISO.
      */
     paiement_en_ligne_en_cours: { reference: string; jusqua: string } | null;
@@ -229,6 +234,7 @@ export interface RelancesReponse {
     a_relancer: number;
     pris: number;
     pris_par_moi: number;
+    /** Toujours 0 depuis le 03/12 (plus d'état « paiement en cours ») : gardé pour un back-office plus ancien. */
     en_cours: number;
     ignorees: number;
     /** Groupes à relancer ou pris dont la tête est une commande à confirmer (19/10). */
@@ -425,7 +431,7 @@ export class OrderRelanceService {
         a_relancer: compter((g) => g.etat === 'A_RELANCER'),
         pris: compter((g) => g.etat === 'PRIS'),
         pris_par_moi: compter((g) => g.etat === 'PRIS' && !!g.prise?.par_moi),
-        en_cours: compter((g) => g.etat === 'EN_COURS'),
+        en_cours: 0,
         ignorees,
         a_confirmer: compter((g) => g.a_confirmer && (g.etat === 'A_RELANCER' || g.etat === 'PRIS')),
       },
@@ -479,10 +485,6 @@ export class OrderRelanceService {
     const regles = await this.regles();
     const { groupe } = await this.situation(orderId, user, maintenant, regles);
     if (!groupe || groupe.ignores.includes(orderId)) throw new ConflictException(MESSAGE_IGNOREE);
-    if (groupe.etat === 'EN_COURS') {
-      const reste = Math.max(1, Math.ceil(((groupe.echeance?.getTime() ?? 0) - maintenant.getTime()) / MINUTE));
-      throw new ConflictException(`Le client est peut-être en train de payer : attendez ${reste} min.`);
-    }
     if (groupe.etat === 'PRIS' && groupe.prise && !groupe.prise.par_moi) {
       throw new ConflictException(`Déjà prise par ${groupe.prise.par_nom}.`);
     }
@@ -948,6 +950,33 @@ export class OrderRelanceService {
     }
   }
 
+  /**
+   * Passage d'alerte hors du rythme des 30 s, branché par la tâche d'alerte
+   * (`OrderRelanceTask`). Absent dans un test, ou si la tâche n'est pas montée.
+   */
+  private passageImmediat: (() => Promise<unknown>) | null = null;
+
+  brancherPassage(passage: () => Promise<unknown>): void {
+    this.passageImmediat = passage;
+  }
+
+  /**
+   * UN PANIER VIENT D'ÊTRE CRÉÉ (03/12) : il est à relancer tout de suite. Les
+   * postes du centre d'appels relisent leur liste (le panier apparaît avec ses
+   * actions, quel que soit l'écran ouvert), sans son. Si le délai du son est
+   * réglé à 0, la tâche d'alerte passe aussitôt : le son n'attend pas le
+   * prochain passage. Ne lève jamais : la commande est déjà enregistrée.
+   */
+  async surCreation(orderId: string): Promise<void> {
+    this.signaler('creation', [orderId]);
+    try {
+      const regles = await this.regles();
+      if (regles.delai_minutes === 0) await this.passageImmediat?.();
+    } catch (e) {
+      this.logger.warn(`Relance : alerte à la création de ${orderId} non lancée : ${(e as Error)?.message}`);
+    }
+  }
+
   /** Prévient la salle des relances. Ne lève jamais. */
   signaler(motif: MotifRelanceChanged, ids: string[], par?: string, nouvelles: string[] = []): void {
     const charge: RelanceChangedPayload = { motif, ids, nouvelles, ...(par ? { par } : {}) };
@@ -1178,6 +1207,7 @@ export class OrderRelanceService {
       cle: g.cle,
       etat: g.etat,
       a_confirmer: g.a_confirmer,
+      son_le: g.son_le?.toISOString() ?? null,
       tete: ligne(g.tete),
       autres: g.autres.map(ligne),
       alerte_le: g.tete.relance?.alerte_le?.toISOString() ?? null,

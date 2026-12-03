@@ -5,6 +5,7 @@
  */
 import { AWA, commande, monterRelance } from '../relance/relance.base-simulee-spec';
 import { RELANCE_SOCKET_EVENT } from '../relance/relance.events';
+import { RELANCE_SETTINGS } from '../relance/relance.rules';
 import { OrderRelanceTask } from './order-relance.task';
 
 const MAINTENANT = new Date();
@@ -53,7 +54,7 @@ describe('OrderRelanceTask', () => {
     expect(alertes()).toHaveLength(0);
   });
 
-  it('panier en cours de paiement, pris ou ignoré : jamais alerté', async () => {
+  it('panier dont le délai du son n’est pas passé, pris ou ignoré : jamais alerté', async () => {
     const enCours = commande(MAINTENANT, 1);
     const pris = commande(MAINTENANT, 9);
     const ignore = commande(MAINTENANT, 9);
@@ -68,6 +69,75 @@ describe('OrderRelanceTask', () => {
     await expect(tache().passage(MAINTENANT)).resolves.toEqual([]);
     expect(alertes()).toHaveLength(0);
     expect(relances.every((r) => r.alerte_le === null)).toBe(true);
+  });
+
+  /**
+   * 03/12 : le panier est à relancer dès sa création (ses actions sont là),
+   * le délai ne retarde que le son, et seulement si personne ne s'en occupe.
+   */
+  it('panier tout juste créé : pas de son ; le délai passé sans que personne le prenne, il sonne une fois', async () => {
+    const a = commande(MAINTENANT, 1);
+    const { tache, alertes } = monterTache({ commandes: [a] });
+
+    await expect(tache().passage(MAINTENANT)).resolves.toEqual([]);
+    expect(alertes()).toHaveLength(0);
+    // Défaut : 1 min 30 après la création.
+    await expect(tache().passage(plusTard(1))).resolves.toEqual([a.id]);
+    await expect(tache().passage(plusTard(1.5))).resolves.toEqual([]);
+    expect(alertes()).toHaveLength(1);
+  });
+
+  it('pris avant la fin du délai : ne sonne pas, même le délai passé', async () => {
+    const a = commande(MAINTENANT, 1);
+    const { tache, alertes } = monterTache({
+      commandes: [a],
+      relances: [{ id: 'r1', order_id: a.id, alerte_le: null, pris_par_id: AWA.id, pris_le: MAINTENANT, prise_expire_le: plusTard(10), ignore_le: null }],
+    });
+
+    await expect(tache().passage(plusTard(2))).resolves.toEqual([]);
+    expect(alertes()).toHaveLength(0);
+  });
+
+  it('pris avant la fin du délai, puis prise expirée sans traitement : il sonne alors', async () => {
+    const a = commande(MAINTENANT, 1);
+    const { tache, alertes } = monterTache({
+      commandes: [a],
+      relances: [{ id: 'r1', order_id: a.id, alerte_le: null, pris_par_id: AWA.id, pris_le: MAINTENANT, prise_expire_le: plusTard(10), ignore_le: null }],
+    });
+
+    await expect(tache().passage(plusTard(10.5))).resolves.toEqual([a.id]);
+    expect(alertes()).toHaveLength(1);
+  });
+
+  it('délai réglé à 0 dans Paramètres : le panier sonne dès le premier passage', async () => {
+    const a = commande(MAINTENANT, 0);
+    const { tache, alertes, settings } = monterTache({ commandes: [a] });
+    settings[RELANCE_SETTINGS.DELAI_MINUTES] = '0';
+
+    await expect(tache().passage(MAINTENANT)).resolves.toEqual([a.id]);
+    expect(alertes()).toHaveLength(1);
+  });
+
+  it('délai réglé à 0 : la création d’un panier le fait sonner sans attendre le prochain passage', async () => {
+    delete process.env.DISABLE_RELANCE_CRON;
+    const a = commande(MAINTENANT, 0);
+    const { tache, alertes, settings, service } = monterTache({ commandes: [a] });
+    settings[RELANCE_SETTINGS.DELAI_MINUTES] = '0';
+    tache(); // la tâche se branche sur le service à sa création
+
+    await service.surCreation(a.id);
+
+    expect(alertes()).toHaveLength(1);
+    expect(alertes()[0][1]).toEqual(expect.objectContaining({ motif: 'alerte', ids: [a.id], nouvelles: [a.id] }));
+  });
+
+  it('délai réglé à 5 min : pas de son à 3 min, un son à 5 min', async () => {
+    const a = commande(MAINTENANT, 0);
+    const { tache, settings } = monterTache({ commandes: [a] });
+    settings[RELANCE_SETTINGS.DELAI_MINUTES] = '5';
+
+    await expect(tache().passage(plusTard(3))).resolves.toEqual([]);
+    await expect(tache().passage(plusTard(5))).resolves.toEqual([a.id]);
   });
 
   it('prise expirée sans traitement : la commande sonne de nouveau, une fois', async () => {

@@ -197,14 +197,17 @@ describe('contrat : POST /orders/create-v2 sur le site', () => {
 const T = new Date('2026-10-19T12:00:00.000Z');
 
 /**
- * Trois clients :
+ * Quatre clients :
  *  - Awa : un panier de l'application non payé (1 min, le client le paie
  *    peut-être encore), puis une commande du site à payer à la livraison
  *    (30 s) : un groupe, tête = la commande à confirmer, signal « paiement en
  *    ligne en cours » jusqu'à la fin du délai (1 min 30) ;
  *  - Yao : une commande à confirmer de 4 h (hors fenêtre, toujours listée),
  *    puis une commande confirmée il y a 30 min : doublon possible ;
- *  - Blé : un panier de l'application seul (8 min) : inchangé.
+ *  - Blé : un panier de l'application seul (8 min) : inchangé ;
+ *  - Koffi : un panier de l'application créé il y a 30 s (03/12) : déjà à
+ *    relancer, avec ses actions ; seul son son attend la fin du délai
+ *    (`son_le`, 1 min 30 après sa création).
  */
 const SCENARIO = () => [
   commande(T, 1, {
@@ -258,6 +261,15 @@ const SCENARIO = () => [
     channel: 'APP',
     entity_status: EntityStatus.ACTIVE,
   }),
+  commande(T, 0.5, {
+    id: 'a0000000-0000-4000-8000-000000000006',
+    reference: 'ORD-261019-00006',
+    customer_id: 'c0000000-0000-4000-8000-0000000000d4',
+    fullname: 'Koffi Yapo',
+    phone: '0700000004',
+    amount: 4200,
+    channel: 'APP',
+  }),
 ];
 
 /** Ligne de la liste, telle que le serveur la renvoie. */
@@ -304,11 +316,12 @@ const REPONSE_RELANCES = {
   maintenant: '2026-10-19T12:00:00.000Z',
   regles: { delai_minutes: 1.5, fenetre_heures: 3, duree_prise_minutes: 10, rappel_minutes: 5 },
   prochaine_echeance: '2026-10-19T12:00:30.000Z',
-  compteurs: { a_relancer: 3, pris: 0, pris_par_moi: 0, en_cours: 0, ignorees: 0, a_confirmer: 2 },
+  compteurs: { a_relancer: 4, pris: 0, pris_par_moi: 0, en_cours: 0, ignorees: 0, a_confirmer: 2 },
   groupes: [
     {
       cle: 'a0000000-0000-4000-8000-000000000003',
       etat: 'A_RELANCER',
+      son_le: null,
       a_confirmer: true,
       tete: ligne(
         'a0000000-0000-4000-8000-000000000003',
@@ -332,6 +345,7 @@ const REPONSE_RELANCES = {
     {
       cle: 'a0000000-0000-4000-8000-000000000002',
       etat: 'A_RELANCER',
+      son_le: null,
       a_confirmer: true,
       tete: ligne(
         'a0000000-0000-4000-8000-000000000002',
@@ -366,6 +380,7 @@ const REPONSE_RELANCES = {
     {
       cle: 'a0000000-0000-4000-8000-000000000005',
       etat: 'A_RELANCER',
+      son_le: null,
       a_confirmer: false,
       tete: ligne(
         'a0000000-0000-4000-8000-000000000005',
@@ -374,6 +389,28 @@ const REPONSE_RELANCES = {
         'Blé Gnahoré',
         '0700000003',
         3500,
+        'APP',
+        false,
+      ),
+      autres: [],
+      alerte_le: null,
+      prise: null,
+      signaux: SIGNAUX_VIDES,
+      crm: null,
+    },
+    {
+      cle: 'a0000000-0000-4000-8000-000000000006',
+      etat: 'A_RELANCER',
+      // Créé il y a 30 s : le son retentira 1 min 30 après sa création si personne ne s'en occupe.
+      son_le: '2026-10-19T12:01:00.000Z',
+      a_confirmer: false,
+      tete: ligne(
+        'a0000000-0000-4000-8000-000000000006',
+        'ORD-261019-00006',
+        '2026-10-19T11:59:30.000Z',
+        'Koffi Yapo',
+        '0700000004',
+        4200,
         'APP',
         false,
       ),

@@ -38,6 +38,8 @@ function monter() {
   };
   const service = Object.create(OrderService.prototype) as OrderService;
   const greffes = {
+    // Panier créé : le centre d'appels est prévenu tout de suite (03/12).
+    orderRelance: { surCreation: jest.fn().mockResolvedValue(undefined) },
     prisma: {
       $transaction: jest.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
       reward: { findMany: jest.fn().mockResolvedValue([]) },

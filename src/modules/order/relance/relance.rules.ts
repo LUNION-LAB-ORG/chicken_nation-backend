@@ -27,6 +27,12 @@ import { estAConfirmer } from '../helpers/paiement-livraison.rules';
  * par l'âge, jamais exclue automatiquement, et passe en tête de son groupe et
  * devant les autres groupes à relancer. Rien ne l'annule tout seul : sortie
  * de la liste, elle resterait en attente pour toujours, vue de personne.
+ *
+ * LE DÉLAI NE RETARDE PLUS QUE LE SON (03/12, demande du client) : un panier
+ * est « à relancer », avec ses actions, DÈS SA CRÉATION. Un agent peut le
+ * prendre tout de suite. Le son ne retentit qu'au bout du délai, si personne
+ * ne s'en est occupé d'ici là (`son_le`). Avant, le panier restait « Paiement
+ * en cours », sans action possible, pendant tout le délai.
  */
 
 export { BROUILLON_WHERE, RELANCABLE_WHERE, estAConfirmer, estBrouillon, estPanierAnnuleParClient, estRelancable };
@@ -46,11 +52,13 @@ export const RELANCE_SETTINGS = {
  * Défaut, bornes et pas de chaque réglage. Hors bornes, hors pas ou
  * illisible : le défaut.
  *
- * Le délai avant l'appel se règle à la demi-minute : 1,5 vaut 1 min 30
- * (défaut depuis le 28/11, 3 min avant). La tâche passe toutes les 30 s.
+ * Le délai avant le son se règle à la demi-minute : 1,5 vaut 1 min 30
+ * (défaut depuis le 28/11, 3 min avant) ; 0 : le son part dès la création du
+ * panier (03/12). Réglé dans Paramètres, Vente, Relances. La tâche d'alerte
+ * passe toutes les 30 s.
  */
-const BORNES = {
-  [RELANCE_SETTINGS.DELAI_MINUTES]: { defaut: 1.5, min: 1, max: 30, pas: 0.5 },
+export const BORNES = {
+  [RELANCE_SETTINGS.DELAI_MINUTES]: { defaut: 1.5, min: 0, max: 30, pas: 0.5 },
   [RELANCE_SETTINGS.DUREE_PRISE_MINUTES]: { defaut: 10, min: 2, max: 60, pas: 1 },
   // 0 : aucun rappel sonore.
   [RELANCE_SETTINGS.RAPPEL_MINUTES]: { defaut: 5, min: 0, max: 60, pas: 1 },
@@ -68,10 +76,19 @@ export const RECENTE_MINUTES = 30;
 /** Liste « Ignorées » : depuis combien de temps. */
 export const IGNOREES_HEURES = 24;
 
+/**
+ * Durée, au moins, pendant laquelle un panier en ligne tout juste créé (ou au
+ * paiement tout juste lancé) est signalé « paiement en ligne en cours » à
+ * côté d'une commande à confirmer. Le signal suit le délai du son quand
+ * celui-ci est plus long ; il ne disparaît pas quand le son est réglé à 0.
+ */
+export const ACTIVITE_PAIEMENT_MINUTES = 1.5;
+
 /** Garde-fou de lecture : au delà, la tâche journalise un avertissement. */
 export const MAX_BROUILLONS_LUS = 500;
 
 export interface ReglesRelance {
+  /** Délai avant le SON, compté depuis la création du panier ou son dernier paiement tenté. */
   delai_minutes: number;
   duree_prise_minutes: number;
   rappel_minutes: number;
@@ -301,7 +318,11 @@ export interface CommandeEffectiveLue {
 // Résultat
 // ---------------------------------------------------------------------------
 
-export type EtatGroupe = 'A_RELANCER' | 'PRIS' | 'EN_COURS';
+/**
+ * Plus d'état « paiement en cours » depuis le 03/12 : un panier est à
+ * relancer dès sa création. Ce qui attend le délai, c'est le son (`son_le`).
+ */
+export type EtatGroupe = 'A_RELANCER' | 'PRIS';
 
 export interface PriseGroupe {
   par_id: string;
@@ -364,7 +385,14 @@ export interface GroupeClasse {
   /** Brouillons ignorés du même client, triés. */
   ignores: string[];
   prise: PriseGroupe | null;
-  /** EN_COURS : passage en A_RELANCER ; PRIS : fin de la prise ; sinon null. */
+  /**
+   * Groupe à relancer dont le son n'est pas encore dû : instant où il
+   * retentira si personne ne s'en occupe (création ou dernier paiement tenté,
+   * plus le délai). `null` : le délai est passé, ou la commande est à
+   * confirmer (elle sonne tout de suite), ou le groupe est pris.
+   */
+  son_le: Date | null;
+  /** PRIS : fin de la prise ; à relancer : `son_le` ; sinon null. La liste se relit à cet instant. */
   echeance: Date | null;
   signaux: SignauxGroupe;
 }
@@ -383,12 +411,12 @@ export interface Exclusion {
 }
 
 export interface Classement {
-  /** A_RELANCER, PRIS et EN_COURS, triés pour l'écran. */
+  /** À relancer et pris, triés pour l'écran. */
   groupes: GroupeClasse[];
   groupesIgnores: GroupeIgnore[];
   /** Brouillons écartés avant regroupement (1.5), par identifiant de commande. */
   exclus: Map<string, Exclusion>;
-  /** Prochain changement d'état sans aucune écriture (passage du délai, fin de prise). */
+  /** Prochain changement sans aucune écriture (son dû, fin de prise). */
   prochaineEcheance: Date | null;
 }
 
@@ -513,8 +541,9 @@ export function regrouper(brouillons: BrouillonLu[]): BrouillonLu[][] {
 
 /**
  * Autre panier du groupe d'une commande à confirmer, payable en ligne et en
- * attente, créé ou avec un paiement lancé il y a moins de `delai_minutes` :
- * le plus tardif. Même repère que « Paiement en cours ». Un panier annulé
+ * attente, créé ou avec un paiement lancé il y a moins de `delai_minutes`
+ * (et jamais moins de `ACTIVITE_PAIEMENT_MINUTES`) : le plus tardif. Même
+ * repère que le délai du son. Un panier annulé
  * par le client ne se paie plus ; une seconde commande à confirmer n'attend
  * aucun paiement. `payment_method` absent : panier en ligne (lecture
  * ancienne, avant le paiement à la livraison).
@@ -531,7 +560,7 @@ export function paiementEnLigneEnCours(
       (max, p) => (p.created_at > max ? p.created_at : max),
       b.created_at,
     );
-    const jusqua = ajouterMinutes(repere, regles.delai_minutes);
+    const jusqua = ajouterMinutes(repere, Math.max(regles.delai_minutes, ACTIVITE_PAIEMENT_MINUTES));
     if (jusqua > maintenant && (!retenu || jusqua > retenu.jusqua)) retenu = { reference: b.reference, jusqua };
   }
   return retenu;
@@ -633,24 +662,25 @@ export function classerBrouillons(entree: {
         }
       : null;
 
-    // Paiement en cours : panier en ligne trop jeune, ou paiement tenté à
-    // l'instant sur l'un des paniers (le client repaie un vieux panier).
+    // Délai du son : panier en ligne trop jeune, ou paiement tenté à
+    // l'instant sur l'un des paniers (le client repaie un vieux panier). Le
+    // groupe est à relancer tout de suite ; seul le son attend (03/12).
     // Une commande à payer à la livraison, même annulée par le client
     // (« Modifier ma commande »), ne se paie jamais en ligne : son âge ne
-    // compte pas (recette R15 du 20/10 : annulée dans les 3 min, elle restait
-    // « Paiement en cours » et « Je m'en occupe » était refusé).
+    // compte pas.
     const repereActivite = actifs
       .flatMap((b) => [
         ...(b.payment_method === PaymentMethod.OFFLINE ? [] : [b.created_at]),
         ...(b.paiements ?? []).map((p) => p.created_at),
       ])
       .reduce<Date | null>((max, d) => (!max || d > max ? d : max), null);
-    const finEnCours = repereActivite ? ajouterMinutes(repereActivite, regles.delai_minutes) : null;
-    // Personne n'est en train de payer une commande à confirmer.
-    const enCours = !aConfirmer && !!finEnCours && finEnCours > maintenant;
+    const finDelai = repereActivite ? ajouterMinutes(repereActivite, regles.delai_minutes) : null;
 
-    const etat: EtatGroupe = prise ? 'PRIS' : enCours ? 'EN_COURS' : 'A_RELANCER';
-    const echeance = etat === 'PRIS' ? prise!.expire_le : etat === 'EN_COURS' ? finEnCours : null;
+    const etat: EtatGroupe = prise ? 'PRIS' : 'A_RELANCER';
+    // Personne n'est en train de payer une commande à confirmer : elle sonne
+    // tout de suite. Un groupe pris ne sonne pas : sa prise a sa propre fin.
+    const sonLe = etat === 'A_RELANCER' && !aConfirmer && finDelai && finDelai > maintenant ? finDelai : null;
+    const echeance = etat === 'PRIS' ? prise!.expire_le : sonLe;
 
     // Signaux (1.6) : n'excluent rien.
     const partiel = actifs
@@ -672,9 +702,9 @@ export function classerBrouillons(entree: {
           .filter((e) => e.created_at > tete.created_at && memeClient(tete, e))
           .sort((x, y) => x.created_at.getTime() - y.created_at.getTime())[0]
       : undefined;
-    // La tête à confirmer n'est jamais « Paiement en cours » (D7) : l'activité
-    // de paiement des autres paniers du groupe, qui le rendrait EN_COURS pour
-    // un panier en ligne, devient un signal.
+    // La tête à confirmer sonne tout de suite (D7) : l'activité de paiement
+    // des autres paniers du groupe, qui retarderait le son d'un panier en
+    // ligne, devient un signal.
     const paiementEnLigne = aConfirmer ? paiementEnLigneEnCours(autres, regles, maintenant) : null;
 
     groupes.push({
@@ -687,6 +717,7 @@ export function classerBrouillons(entree: {
       ids: actifs.map((b) => b.id).sort(),
       ignores,
       prise,
+      son_le: sonLe,
       echeance,
       signaux: {
         paiement_refuse: actifs.some((b) => (b.paiements ?? []).some((p) => p.status === PaiementStatus.FAILED)),
@@ -704,11 +735,10 @@ export function classerBrouillons(entree: {
   }
 
   // 3. Ordre de l'écran : mes prises, commandes à confirmer, à relancer, prises
-  // des collègues, paiements en cours. À rang égal, plus ancien d'abord.
+  // des collègues. À rang égal, plus ancien d'abord.
   const rang = (g: GroupeClasse) => {
     if (g.etat === 'PRIS') return g.prise?.par_moi ? 0 : 3;
-    if (g.etat === 'A_RELANCER') return g.a_confirmer ? 1 : 2;
-    return 4;
+    return g.a_confirmer ? 1 : 2;
   };
   groupes.sort(
     (a, b) => rang(a) - rang(b) || a.tete.created_at.getTime() - b.tete.created_at.getTime(),

@@ -284,14 +284,24 @@ describe('OrderRelanceService : gestes', () => {
     );
   });
 
-  it('8 ter. « Je m’en occupe » pendant le paiement : refusé, avec le temps à attendre', async () => {
-    const a = commande(maintenant(), 1);
+  it('8 ter. « Je m’en occupe » sur un panier tout juste créé : accepté, sans attendre le délai du son (03/12)', async () => {
+    const a = commande(maintenant(), 0);
     const { service, relances } = monterRelance({ commandes: [a] });
 
-    const r = await refus(service.prendre(a.id, AWA));
-    expect(r.classe).toBe(ConflictException);
-    expect(r.message).toMatch(/^Le client est peut-être en train de payer : attendez [12] min\.$/);
-    expect(relances).toEqual([]);
+    const { groupe } = await service.prendre(a.id, AWA);
+    expect(groupe).toEqual(expect.objectContaining({ cle: a.id, etat: 'PRIS', son_le: null }));
+    expect(relances).toHaveLength(1);
+    expect(relances[0]).toEqual(expect.objectContaining({ order_id: a.id, pris_par_id: AWA.id, alerte_le: null }));
+  });
+
+  it('8 quater. « Ignorer » sur un panier tout juste créé : accepté aussi', async () => {
+    const a = commande(maintenant(), 0);
+    const { service, relances } = monterRelance({ commandes: [a] });
+
+    await service.ignorer(a.id, { raison_code: 'TEST_INTERNE' }, AWA);
+    expect(relances).toHaveLength(1);
+    expect(relances[0].ignore_le).toBeInstanceOf(Date);
+    expect((await service.lister(AWA)).groupes).toEqual([]);
   });
 
   it('9. centre d’appels d’un restaurant : la commande d’un autre restaurant est introuvable (404)', async () => {
@@ -357,8 +367,14 @@ describe('OrderRelanceService : liste', () => {
     const liste = await service.lister(AWA);
 
     expect(liste.regles).toEqual({ delai_minutes: 1.5, fenetre_heures: 3, duree_prise_minutes: 15, rappel_minutes: 5 });
-    expect(liste.compteurs).toEqual({ a_relancer: 1, pris: 1, pris_par_moi: 0, en_cours: 1, ignorees: 0, a_confirmer: 0 });
-    expect(liste.groupes.map((g) => g.etat)).toEqual(['A_RELANCER', 'PRIS', 'EN_COURS']);
+    // Le panier d'une minute est à relancer comme l'autre : seul son son attend (03/12).
+    expect(liste.compteurs).toEqual({ a_relancer: 2, pris: 1, pris_par_moi: 0, en_cours: 0, ignorees: 0, a_confirmer: 0 });
+    expect(liste.groupes.map((g) => g.etat)).toEqual(['A_RELANCER', 'A_RELANCER', 'PRIS']);
+    expect(liste.groupes.map((g) => g.son_le)).toEqual([
+      null,
+      new Date(enCours.created_at.getTime() + 90_000).toISOString(),
+      null,
+    ]);
     const [g] = liste.groupes;
     expect(g.tete).toEqual({
       id: aRelancer.id,
@@ -752,12 +768,13 @@ describe('OrderRelanceService : commandes du site à payer à la livraison (19/1
     expect(liste.groupes[0].autres).toEqual([]);
   });
 
-  it('non-régression : un panier en ligne seul reste « paiement en cours » 3 min, puis sort après 3 h', async () => {
+  it('non-régression : un panier en ligne seul est à relancer dès sa création, puis sort après 3 h', async () => {
     const jeune = commande(maintenant(), 1);
     const vieux = commande(maintenant(), 4 * 60);
     const { service } = monterRelance({ commandes: [jeune, vieux] });
     const liste = await service.lister(AWA);
-    expect(liste.groupes.map((g) => [g.cle, g.etat, g.a_confirmer])).toEqual([[jeune.id, 'EN_COURS', false]]);
+    expect(liste.groupes.map((g) => [g.cle, g.etat, g.a_confirmer])).toEqual([[jeune.id, 'A_RELANCER', false]]);
+    expect(liste.groupes[0].son_le).not.toBeNull();
     expect(liste.compteurs.a_confirmer).toBe(0);
   });
 });
@@ -1026,5 +1043,54 @@ describe('POST /orders/relances/:orderId/ignorer : la commande reste en attente'
 
     const { items } = await service.listerIgnorees(AWA);
     expect(items.map((i) => [i.annulee, i.encore_en_attente])).toEqual([[true, false]]);
+  });
+});
+
+describe('OrderRelanceService.surCreation (03/12) : à relancer dès la création', () => {
+  it('prévient la salle des relances, sans rien faire sonner', async () => {
+    const a = commande(maintenant(), 0);
+    const { service, appGateway, relances } = monterRelance({ commandes: [a] });
+
+    await service.surCreation(a.id);
+
+    expect(appGateway.emitToRelances).toHaveBeenCalledTimes(1);
+    expect(appGateway.emitToRelances).toHaveBeenCalledWith('relance:changed', {
+      motif: 'creation',
+      ids: [a.id],
+      nouvelles: [],
+    });
+    expect(relances).toEqual([]);
+  });
+
+  it('délai du son par défaut (1 min 30) : aucun passage d’alerte à la création', async () => {
+    const a = commande(maintenant(), 0);
+    const { service } = monterRelance({ commandes: [a] });
+    const passage = jest.fn().mockResolvedValue([]);
+    service.brancherPassage(passage);
+
+    await service.surCreation(a.id);
+
+    expect(passage).not.toHaveBeenCalled();
+  });
+
+  it('délai du son réglé à 0 : la tâche d’alerte passe aussitôt', async () => {
+    const a = commande(maintenant(), 0);
+    const { service, settings } = monterRelance({ commandes: [a] });
+    settings['commandes.relance_delai_minutes'] = '0';
+    const passage = jest.fn().mockResolvedValue([a.id]);
+    service.brancherPassage(passage);
+
+    await service.surCreation(a.id);
+
+    expect(passage).toHaveBeenCalledTimes(1);
+  });
+
+  it('un passage qui échoue ne remonte pas : la commande est déjà enregistrée', async () => {
+    const a = commande(maintenant(), 0);
+    const { service, settings } = monterRelance({ commandes: [a] });
+    settings['commandes.relance_delai_minutes'] = '0';
+    service.brancherPassage(jest.fn().mockRejectedValue(new Error('base injoignable')));
+
+    await expect(service.surCreation(a.id)).resolves.toBeUndefined();
   });
 });
