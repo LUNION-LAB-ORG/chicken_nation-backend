@@ -6,6 +6,7 @@ import { NotificationsListener } from './listeners/notifications.listener';
 import { NotificationsWebSocketService } from './websockets/notifications-websocket.service';
 import { NotificationRecipientService } from './recipients/notification-recipient.service';
 import { EmailService } from './services/email.service';
+import { PurgeNotificationsTask } from './tasks/purge-notifications.task';
 @Global()
 @Module({
   controllers: [NotificationsController],
@@ -14,7 +15,9 @@ import { EmailService } from './services/email.service';
     NotificationsListener,
     NotificationsSenderService,
     NotificationsWebSocketService,
-    EmailService],
+    EmailService,
+    // Purge de nuit des notifications anciennes (12/12).
+    PurgeNotificationsTask],
   exports: [
     NotificationsService,
     NotificationsSenderService,
