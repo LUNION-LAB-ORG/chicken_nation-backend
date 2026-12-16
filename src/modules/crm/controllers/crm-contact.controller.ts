@@ -15,6 +15,7 @@ import {
   QueryExportsDto,
   RecordCallDto,
   RenommerContactDto,
+  CorrigerTelephoneDto,
   SendCouponDto,
 } from '../dto/contact.dto';
 import { CrmCallService } from '../services/crm-call.service';
@@ -122,6 +123,13 @@ export class CrmContactController {
   @ApiOperation({ summary: "Nommer un contact sans nom ; le nom part aussi sur son compte de l'application" })
   renommer(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() dto: RenommerContactDto) {
     return this.contacts.renommer(req.user as User, id, dto);
+  }
+
+  @Patch('contacts/:id/telephone')
+  @RequirePermission(Modules.CRM, Action.UPDATE)
+  @ApiOperation({ summary: "Corriger le numéro d'un contact sans compte sur l'application ; l'ancien reste au journal" })
+  corrigerTelephone(@Req() req: Request, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CorrigerTelephoneDto) {
+    return this.contacts.corrigerTelephone(req.user as User, id, dto);
   }
 
   /**

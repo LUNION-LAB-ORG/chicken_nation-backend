@@ -246,3 +246,11 @@ export class RenommerContactDto {
   @MaxLength(60)
   nom?: string;
 }
+
+export class CorrigerTelephoneDto {
+  @ApiProperty({ description: 'Nouveau numéro : 10 chiffres ivoiriens, indicatif facultatif', example: '07 07 00 00 00' })
+  @IsString()
+  @IsNotEmpty({ message: 'Tapez le nouveau numéro' })
+  @MaxLength(25)
+  telephone: string;
+}

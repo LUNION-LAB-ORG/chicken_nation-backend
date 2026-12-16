@@ -7,17 +7,21 @@ import {
   Prisma,
   User,
 } from '@prisma/client';
+import { coordonneesMasquees } from 'src/common/securite/masquer-contacts.interceptor';
+import { normaliserTelephoneClient } from 'src/common/utils/customer-phone.util';
 import { PrismaService } from 'src/database/services/prisma.service';
-import { STATUTS_OUVERTS, cleTelephone, commandeEffective, compter, ficheDuRestaurant } from '../crm.rules';
+import { STATUTS_OUVERTS, chiffresTelephone, cleTelephone, commandeEffective, compter, ficheDuRestaurant } from '../crm.rules';
 import {
   AssignContactsDto,
   COMPTES_CLIENT,
   MaFileLignesQueryDto,
+  CorrigerTelephoneDto,
   QueryCrmContactDto,
   RenommerContactDto,
 } from '../dto/contact.dto';
 import { CrmAccessService } from './crm-access.service';
 import { CrmEventsService } from './crm-events.service';
+import { CLASSE_VERROU_NUMERO } from './crm-identite.service';
 import {
   CLE_COMMUNE,
   CLE_SANS_CAMPAGNE,
@@ -43,6 +47,25 @@ type RubriqueAgent = keyof typeof RUBRIQUES_FILE;
 /** Rubriques rangées en dossiers : les rappels dus restent à l'accueil. */
 const RUBRIQUES_DOSSIER = ['interesses', 'nouveaux', 'relances', 'coupons', 'rappels_planifies'] as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Code du refus quand le nouveau numéro désigne déjà quelqu'un : l'écran propose alors sa fiche. */
+export const CODE_NUMERO_DEJA_PRIS = 'NUMERO_DEJA_PRIS';
+
+/** « 2250142464923 » → « 01 42 46 49 23 », pour le journal. */
+function numeroLisible(phone?: string | null): string {
+  const cle = cleTelephone(phone);
+  return cle ? cle.replace(/(\d{2})(?=\d)/g, '$1 ') : '(aucun)';
+}
+
+/** Une correction de numéro, pour qui ne doit pas lire les numéros : « Numéro corrigé », sans plus. */
+export function sansNumeros<T extends { type: CrmEventType; label: string }>(e: T): T {
+  return e.type === CrmEventType.NUMERO_CORRIGE ? { ...e, label: 'Numéro corrigé' } : e;
+}
+
+/** Nom à citer dans un refus : celui du compte, sinon celui relevé en caisse. */
+function nomACiter(p: { name?: string | null; first_name?: string | null; last_name?: string | null }): string {
+  return [p.first_name, p.last_name].filter(Boolean).join(' ').trim() || (p.name ?? '').trim() || 'un autre client';
+}
 
 @Injectable()
 export class CrmContactService {
@@ -293,7 +316,13 @@ export class CrmContactService {
     // Consultation : les codes de coupon sont masqués partout, journal compris.
     const codes = mode === 'consultation' ? couponsBruts.map((c) => c.code) : [];
     const coupons = codes.length ? couponsBruts.map((c) => ({ ...c, code: codeMasque(c.code) })) : couponsBruts;
-    const events = codes.length ? journalBrut.map((e) => ({ ...e, label: sansCodes(e.label, codes) })) : journalBrut;
+    const codesRetires = codes.length ? journalBrut.map((e) => ({ ...e, label: sansCodes(e.label, codes) })) : journalBrut;
+    // Consultation, ou rôle sans coordonnées (marketing) : la correction d'un
+    // numéro se lit sans les numéros, que le masquage ne voit pas dans un libellé.
+    const events =
+      mode === 'consultation' || coordonneesMasquees(user.role)
+        ? codesRetires.map(sansNumeros)
+        : codesRetires;
     const fiche = {
       ...versLigne({ ...reste, coupons: coupons.slice(0, 1) }),
       first_reached_at: p.first_reached_at,
@@ -776,7 +805,7 @@ export class CrmContactService {
     if (!cle || cle.length < 8) throw new BadRequestException('Tapez le numéro complet du client');
     const parCompte = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT x."id" FROM "CrmContact" x JOIN "Customer" cu ON cu."id" = x."customer_id"
-      WHERE x."entity_status" <> 'DELETED' AND right(regexp_replace(cu."phone", '\D', '', 'g'), 10) = ${cle}
+      WHERE x."entity_status" <> 'DELETED' AND right(regexp_replace(cu."phone", '\\D', '', 'g'), 10) = ${cle}
       LIMIT 10`;
     const restaurant = this.access.restaurantDe(user);
     const lignes = await this.prisma.crmContact.findMany({
@@ -949,6 +978,115 @@ export class CrmContactService {
     // « Prénom Nom », pas l'ordre de la capture.
     const nomAffiche = contact.customer_id ? [prenom, nom].filter(Boolean).join(' ') : nomReleve;
     return { id, nom: nomAffiche, prenom, sur_le_compte: !!contact.customer_id };
+  }
+
+  /**
+   * Corriger le numéro d'un contact SANS compte sur l'application (demande du
+   * 16/12 : un numéro mal relevé en caisse ne se corrigeait pas).
+   *
+   * Le numéro n'est pas un champ comme un autre : c'est lui qui retrouve la
+   * personne (prochaine capture Glovo/Yango, inscription sur l'application,
+   * conversion, coupon envoyé par WhatsApp). D'où les règles :
+   *  - un client qui a un compte se connecte avec son numéro : il ne se
+   *    change pas d'ici ;
+   *  - un numéro qui désigne déjà une autre fiche ou un compte est refusé,
+   *    jamais de fusion à l'aveugle ;
+   *  - l'ancien numéro reste dans le journal ; la capture de caisse d'origine
+   *    n'est pas réécrite ;
+   *  - une fiche classée injoignable repart « à appeler » : un mauvais numéro
+   *    est souvent la raison même de la correction.
+   */
+  async corrigerTelephone(user: User, id: string, dto: CorrigerTelephoneDto) {
+    const canonique = normaliserTelephoneClient(dto.telephone);
+    const cle = canonique?.startsWith('+225') ? cleTelephone(canonique) : null;
+    if (!canonique || !cle) {
+      throw new BadRequestException('Numéro invalide : tapez les 10 chiffres, par exemple 07 07 00 00 00');
+    }
+
+    const contact = await this.prisma.crmContact.findFirst({
+      where: { id, entity_status: { not: EntityStatus.DELETED } },
+      select: {
+        id: true,
+        customer_id: true,
+        assigned_to_id: true,
+        campaign_id: true,
+        segment: true,
+        status: true,
+        segment_since: true,
+        phone: true,
+        phone_key: true,
+      },
+    });
+    if (!contact) throw new NotFoundException('Contact introuvable');
+    await this.access.assertPeutTraiter(user, contact);
+    if (contact.customer_id) {
+      throw new BadRequestException(
+        "Ce client a un compte sur l'application : il se connecte avec ce numéro, qui ne se change pas depuis le CRM.",
+      );
+    }
+    if (contact.phone_key === cle) throw new BadRequestException("C'est déjà son numéro.");
+
+    const telephone = chiffresTelephone(canonique);
+    const remisAAppeler = await this.prisma.$transaction(
+      async (tx) => {
+        // Les deux numéros, dans un ordre fixe : une capture ou une inscription
+        // sur l'un ou l'autre attend la fin de la correction.
+        for (const k of [cle, contact.phone_key].filter((k): k is string => !!k).sort()) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CLASSE_VERROU_NUMERO}::int, hashtext(${k}))`;
+        }
+        const autreFiche = await tx.crmContact.findFirst({
+          where: { id: { not: id }, phone_key: cle, entity_status: { not: EntityStatus.DELETED } },
+          select: { name: true, customer: { select: { first_name: true, last_name: true } } },
+        });
+        if (autreFiche) {
+          throw new ConflictException({
+            message: `Ce numéro est déjà celui de ${nomACiter({ name: autreFiche.name, ...autreFiche.customer })} : ouvrez sa fiche plutôt que d'en avoir deux.`,
+            code: CODE_NUMERO_DEJA_PRIS,
+          });
+        }
+        // Même lecture que la capture (`CrmIdentiteService.clientDuNumero`) :
+        // les 10 derniers chiffres, espaces et signes retirés.
+        const [client] = await tx.$queryRaw<{ first_name: string | null; last_name: string | null }[]>`
+          SELECT c."first_name", c."last_name" FROM "Customer" c
+          WHERE c."entity_status" <> 'DELETED' AND c."phone" IS NOT NULL
+            AND right(regexp_replace(c."phone", '\\D', '', 'g'), 10) = ${cle}
+          ORDER BY (c."phone" LIKE '+%') DESC, c."created_at", c."id"
+          LIMIT 1`;
+        if (client) {
+          throw new ConflictException({
+            message: `Ce numéro est celui du compte de ${nomACiter(client)} sur l'application : ouvrez sa fiche plutôt que d'en avoir deux.`,
+            code: CODE_NUMERO_DEJA_PRIS,
+          });
+        }
+
+        const reprise = contact.status === CrmStatus.INJOIGNABLE;
+        // Écriture conditionnelle : si la fiche a été rattachée à un compte ou
+        // corrigée par un collègue entre-temps, rien n'est écrit.
+        const maj = await tx.crmContact.updateMany({
+          where: { id, customer_id: null, phone_key: contact.phone_key },
+          data: { phone: telephone, phone_key: cle, ...(reprise ? { status: CrmStatus.A_APPELER } : {}) },
+        });
+        if (maj.count === 0) throw new ConflictException('La fiche a changé entre-temps : rouvrez-la et recommencez.');
+
+        await this.events.journaliser(
+          [
+            {
+              contact_id: id,
+              type: CrmEventType.NUMERO_CORRIGE,
+              actor_id: user.id,
+              label: `Numéro corrigé : ${numeroLisible(contact.phone)} → ${numeroLisible(telephone)}${reprise ? ', remis à appeler' : ''}`,
+              data: { avant: contact.phone, apres: telephone },
+            },
+          ],
+          tx,
+        );
+        return reprise;
+      },
+      { maxWait: 2000, timeout: 5000 },
+    );
+
+    this.events.signaler([id], 'identite');
+    return { id, telephone, remis_a_appeler: remisAAppeler };
   }
 
   async agents(user: User) {
