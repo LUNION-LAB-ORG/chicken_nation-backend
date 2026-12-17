@@ -22,6 +22,7 @@ import { PaiementEnLigneService, compatiblePaystack } from 'src/paystack/paiemen
 import { REFERENCE_TENTATIVE, lireMoyen } from 'src/paystack/paystack.rules';
 import { PaystackService } from 'src/paystack/paystack.service';
 import { callbackAppli, callbackSite, lienProfondAccepte } from 'src/paystack/retour-paiement.rules';
+import { CODE_PANIER_PERIME, messagePanierPerime, panierPerime } from '../helpers/panier-perime.rules';
 import { KkiapayOrderListenerService } from '../listeners/kkiapay-order.listener.service';
 
 /** Au-delà, une commande ne lance plus de nouveau paiement (page ouverte en boucle). */
@@ -82,6 +83,8 @@ export class PaiementEnLigneController {
         payment_method: true,
         entity_status: true,
         channel: true,
+        created_at: true,
+        submitted_at: true,
         customer: { select: { email: true } },
       },
     });
@@ -95,6 +98,12 @@ export class PaiementEnLigneController {
     }
     if (order.payment_method !== PaymentMethod.ONLINE) {
       throw new BadRequestException("Cette commande ne se paie pas en ligne.");
+    }
+    // Panier d'un autre jour : ses prix sont ceux de ce jour-là (voir
+    // panier-perime.rules.ts). Refusé avant que le client ne débourse rien.
+    const prepareLe = order.submitted_at ?? order.created_at;
+    if (panierPerime(prepareLe)) {
+      throw new BadRequestException({ message: messagePanierPerime(prepareLe), code: CODE_PANIER_PERIME });
     }
 
     const disponibilite = await this.paiementEnLigne.disponibilite({
