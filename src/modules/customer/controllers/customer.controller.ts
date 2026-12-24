@@ -37,6 +37,9 @@ import { NotificationSettingService } from '../services/notification-setting.ser
 import { UpdateNotificationSettingDto } from '../dto/update-notification-setting.dto';
 import { Customer, User } from '@prisma/client';
 import { resolveRestaurantScope } from 'src/modules/order/helpers/restaurant-scope.helper';
+import { AddressService } from 'src/modules/customer/services/address.service';
+import { UpdateAddressDto } from 'src/modules/customer/dto/update-address.dto';
+import { clesCacheFicheClient } from 'src/modules/customer/adresse-par-personnel.rules';
 
 @ApiTags('Customers')
 @ApiBearerAuth()
@@ -46,6 +49,7 @@ export class CustomerController {
   constructor(private readonly customerService: CustomerService,
     private readonly notificationSettingService: NotificationSettingService,
     @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
+    private readonly addressService: AddressService,
   ) { }
 
   // CREATE CUSTOMER
@@ -162,14 +166,53 @@ export class CustomerController {
   @RequirePermission(Modules.CLIENTS, Action.UPDATE)
   @ApiOperation({ summary: "Modifier les infos d'un client (admin uniquement)" })
   async adminUpdate(
+    @Req() req: Request,
     @Param('id') id: string,
     @Body() dto: AdminUpdateCustomerDto,
   ) {
     const result = await this.customerService.adminUpdate(id, dto);
-    // Invalider le cache serveur du détail (GET /customer/:id, TTL 2 min) pour
-    // que la modification soit visible immédiatement côté backoffice.
-    await this.cacheManager.del(`/api/v1/customer/${id}`);
+    await this.oublierFicheEnCache(id, req.user as User);
     return result;
+  }
+
+  /**
+   * Le personnel corrige une adresse du client : le client s'est trompé de
+   * point, et le livreur comme Turbo suivent le point.
+   *
+   * Mêmes droits que « Modifier la fiche » (administrateur et call center).
+   * Les commandes déjà passées gardent leur adresse. Journal d'audit : posé
+   * par l'intercepteur global, comme toute écriture du personnel.
+   */
+  @Patch('admin/:id/addresses/:addressId')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: "Corriger une adresse d'un client (personnel)" })
+  async modifierAdresse(
+    @Req() req: Request,
+    @Param('id') id: string,
+    @Param('addressId') addressId: string,
+    @Body() dto: UpdateAddressDto,
+  ) {
+    const adresse = await this.addressService.modifierParPersonnel(
+      id,
+      addressId,
+      dto as unknown as Record<string, unknown>,
+    );
+    await this.oublierFicheEnCache(id, req.user as User);
+    return adresse;
+  }
+
+  /**
+   * Efface la fiche gardée en cache (GET /customer/:id, 2 min) pour que le
+   * back-office relise la version modifiée. L'entrée porte le scope de qui l'a
+   * lue : effacer l'URL seule ne touchait rien.
+   */
+  private async oublierFicheEnCache(customerId: string, auteur: User | undefined) {
+    await Promise.all(
+      clesCacheFicheClient(customerId, auteur ?? undefined).map((cle) =>
+        this.cacheManager.del(cle).catch(() => undefined),
+      ),
+    );
   }
 
   @Delete('admin/:id')

@@ -27,28 +27,38 @@ export class UserScopedCacheInterceptor extends CacheInterceptor {
     if (!key) return undefined; // non cacheable (POST/PATCH/…) → inchangé
 
     const req = context.switchToHttp().getRequest();
-    const u = req?.user as
-      | { id?: string; type?: string; restaurant_id?: string | null; role?: string | null }
-      | undefined;
-
-    let scope = 'anon';
-    if (u) {
-      if (u.type === 'RESTAURANT' || u.type === 'BACKOFFICE') {
-        // Staff : le contenu dépend du restaurant (et du type pour le « tout
-        // voir » BACKOFFICE), et aussi du RÔLE : `GET /orders/:id/livraison`
-        // ne rend le code de retrait du client qu'à l'administrateur et au
-        // call center (26/10), le détail d'une commande n'ouvre le panier
-        // annulé par le client qu'à ces deux rôles. Sans le rôle dans la clé,
-        // un compte de suivi des livraisons recevait, dans la seconde, la
-        // réponse gardée pour l'administrateur. Jamais d'entrée partagée entre
-        // restaurants ni entre rôles.
-        scope = `staff:${u.type}:${u.restaurant_id ?? 'all'}:${u.role ?? 'sans-role'}`;
-      } else if (u.id) {
-        // Client / livreur : clé par principal.
-        scope = `principal:${u.id}`;
-      }
-    }
-
-    return `${key}::${scope}`;
+    return `${key}::${scopeDuCache(req?.user as AuteurCache | undefined)}`;
   }
+}
+
+export type AuteurCache = {
+  id?: string;
+  type?: string;
+  restaurant_id?: string | null;
+  role?: string | null;
+};
+
+/**
+ * La « signature de scope » ajoutée à la clé de cache.
+ *
+ * Exportée pour qu'une écriture puisse effacer EXACTEMENT les entrées qu'elle
+ * rend fausses : effacer l'URL seule ne touche aucune entrée, puisque toutes
+ * portent ce suffixe.
+ */
+export function scopeDuCache(u: AuteurCache | undefined): string {
+  if (!u) return 'anon';
+  if (u.type === 'RESTAURANT' || u.type === 'BACKOFFICE') {
+    // Staff : le contenu dépend du restaurant (et du type pour le « tout
+    // voir » BACKOFFICE), et aussi du RÔLE : `GET /orders/:id/livraison`
+    // ne rend le code de retrait du client qu'à l'administrateur et au
+    // call center (26/10), le détail d'une commande n'ouvre le panier
+    // annulé par le client qu'à ces deux rôles. Sans le rôle dans la clé,
+    // un compte de suivi des livraisons recevait, dans la seconde, la
+    // réponse gardée pour l'administrateur. Jamais d'entrée partagée entre
+    // restaurants ni entre rôles.
+    return `staff:${u.type}:${u.restaurant_id ?? 'all'}:${u.role ?? 'sans-role'}`;
+  }
+  // Client / livreur : clé par principal.
+  if (u.id) return `principal:${u.id}`;
+  return 'anon';
 }

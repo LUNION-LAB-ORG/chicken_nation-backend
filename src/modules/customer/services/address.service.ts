@@ -1,9 +1,10 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Customer } from '@prisma/client';
 import type { Request } from 'express';
 import { PrismaService } from 'src/database/services/prisma.service';
 import { CreateAddressDto } from 'src/modules/customer/dto/create-address.dto';
 import { UpdateAddressDto } from 'src/modules/customer/dto/update-address.dto';
+import { champsAdresseModifiables, refusPointAdresse } from 'src/modules/customer/adresse-par-personnel.rules';
 
 @Injectable()
 export class AddressService {
@@ -76,6 +77,51 @@ export class AddressService {
       throw new NotFoundException('Adresse introuvable');
     }
     return this.findOne(id);
+  }
+
+  /**
+   * Correction d'une adresse par le PERSONNEL (le client s'est trompé de point).
+   *
+   * L'adresse doit appartenir au client de l'URL : la base le vérifie dans le
+   * `where`, une adresse d'un autre client répond « introuvable ». Le point
+   * final (reçu, ou gardé s'il n'est pas reçu) doit être en Côte d'Ivoire.
+   *
+   * Les commandes déjà passées gardent leur copie de l'adresse : seules les
+   * prochaines profitent de la correction.
+   */
+  async modifierParPersonnel(customerId: string, id: string, corps: Record<string, unknown>) {
+    const champs = champsAdresseModifiables(corps);
+    if (champs.title !== undefined && !champs.title.trim()) {
+      throw new BadRequestException("Le nom de l'adresse est obligatoire.");
+    }
+    if (champs.address !== undefined && !champs.address.trim()) {
+      throw new BadRequestException("Le texte de l'adresse est obligatoire.");
+    }
+
+    const actuelle = await this.prisma.address.findFirst({
+      where: { id, customer_id: customerId },
+      select: { latitude: true, longitude: true },
+    });
+    if (!actuelle) {
+      throw new NotFoundException('Adresse introuvable');
+    }
+
+    if (champs.latitude !== undefined || champs.longitude !== undefined) {
+      const refus = refusPointAdresse(
+        champs.latitude ?? actuelle.latitude,
+        champs.longitude ?? actuelle.longitude,
+      );
+      if (refus) throw new BadRequestException(refus);
+    }
+
+    const { count } = await this.prisma.address.updateMany({
+      where: { id, customer_id: customerId },
+      data: { ...champs, updated_at: new Date() },
+    });
+    if (count === 0) {
+      throw new NotFoundException('Adresse introuvable');
+    }
+    return this.prisma.address.findUnique({ where: { id } });
   }
 
   /**
