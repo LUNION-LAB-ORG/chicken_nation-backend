@@ -17,6 +17,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { estBloque, MESSAGE_COMMANDE_CLIENT_BLOQUE } from 'src/modules/customer/client-bloque.rules';
 import {
   Customer,
   DeliveryService,
@@ -2799,7 +2800,7 @@ export class OrderService {
      * (tout lui est rendu) et recréer. Règles : changement-client.rules.ts.
      */
     const nouveauClientId = changeDeClient(order.customer_id, customer_id) ? customer_id! : null;
-    let nouveauClient: Pick<Customer, 'id' | 'first_name' | 'last_name' | 'phone' | 'email'> | null = null;
+    let nouveauClient: Pick<Customer, 'id' | 'first_name' | 'last_name' | 'phone' | 'email' | 'entity_status'> | null = null;
     if (nouveauClientId) {
       let refus = motifRefusChangementClient({ codePromo: order.code_promo, pointsUtilises: order.points });
       if (!refus) {
@@ -2813,11 +2814,13 @@ export class OrderService {
 
       nouveauClient = await this.prisma.customer.findFirst({
         where: { id: nouveauClientId, entity_status: { not: EntityStatus.DELETED } },
-        select: { id: true, first_name: true, last_name: true, phone: true, email: true },
+        select: { id: true, first_name: true, last_name: true, phone: true, email: true, entity_status: true },
       });
       if (!nouveauClient) {
         throw new BadRequestException('Client introuvable ou compte supprimé.');
       }
+      // Client bloqué (24/12) : on ne lui passe pas non plus une commande existante.
+      if (estBloque(nouveauClient)) throw new ForbiddenException(MESSAGE_COMMANDE_CLIENT_BLOQUE);
     }
 
     // Même raison pour le restaurant : un code promo réservé à certains

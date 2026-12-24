@@ -747,7 +747,16 @@ model Customer {
   created_at    DateTime     @default(now()) @db.Timestamp(6)
   updated_at    DateTime     @default(now()) @db.Timestamp(6)
   last_login_at DateTime?
-  Comment       Comment[]
+
+  /// CLIENT BLOQUÉ par le personnel (24/12/2026) : entity_status INACTIVE, plus
+  /// aucune commande ni connexion. Le motif et l'auteur s'affichent sur la
+  /// fiche ; tout est vidé au déblocage (le journal d'audit garde l'histoire).
+  bloque_le      DateTime? @db.Timestamp(6)
+  bloque_motif   String?   @db.Text
+  bloque_par_id  String?   @db.Uuid
+  bloque_par_nom String?   @db.VarChar(255)
+
+  Comment Comment[]
 
   // relations conversations, tickets
   TicketMessage TicketMessage[] @relation("TicketMsgAuthorCustomer")

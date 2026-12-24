@@ -313,4 +313,32 @@ describe('AuthService, connexion des clients par code', () => {
       expect(prisma.customer.create).not.toHaveBeenCalled();
     });
   });
+
+  // ============================================================
+  // CLIENT BLOQUÉ (24/12)
+  // ============================================================
+
+  describe('client bloqué par le personnel', () => {
+    it('demande de code : refusée, aucun message envoyé', async () => {
+      const client = ajouterClient(TELEPHONE);
+      client.entity_status = EntityStatus.INACTIVE;
+
+      const erreur = await erreurDe(service.loginCustomer('07 07 00 00 00'));
+      expect(erreur.getStatus()).toBe(403);
+      expect(erreur.message).toBe('Ce compte est bloqué. Contactez le service client.');
+      expect(twilio.sendOtp).not.toHaveBeenCalled();
+      expect(otpService.generate).not.toHaveBeenCalled();
+    });
+
+    it('code reçu avant le blocage : refusé, et le compte reste bloqué', async () => {
+      const client = ajouterClient(TELEPHONE);
+      client.entity_status = EntityStatus.INACTIVE;
+      prisma.otpToken.findFirst.mockResolvedValueOnce({ phone: TELEPHONE, code: BON_CODE });
+
+      const erreur = await erreurDe(service.verifyOtp({ phone: TELEPHONE, otp: BON_CODE }));
+      expect(erreur.getStatus()).toBe(403);
+      expect(clients.get(client.id)?.entity_status).toBe(EntityStatus.INACTIVE);
+      expect(prisma.customer.update).not.toHaveBeenCalled();
+    });
+  });
 });

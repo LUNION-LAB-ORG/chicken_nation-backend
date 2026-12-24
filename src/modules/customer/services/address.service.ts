@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Customer } from '@prisma/client';
+import { Customer, EntityStatus } from '@prisma/client';
 import type { Request } from 'express';
 import { PrismaService } from 'src/database/services/prisma.service';
 import { CreateAddressDto } from 'src/modules/customer/dto/create-address.dto';
@@ -122,6 +122,42 @@ export class AddressService {
       throw new NotFoundException('Adresse introuvable');
     }
     return this.prisma.address.findUnique({ where: { id } });
+  }
+
+  /**
+   * Le personnel ajoute une adresse au client (24/12), au téléphone avec lui.
+   * Mêmes contrôles qu'une correction : nom et texte requis, point en Côte
+   * d'Ivoire. Les champs viennent d'une liste blanche, jamais le client visé.
+   */
+  async creerParPersonnel(customerId: string, corps: Record<string, unknown>) {
+    const champs = champsAdresseModifiables(corps);
+    if (!champs.title?.trim()) throw new BadRequestException("Le nom de l'adresse est obligatoire.");
+    if (!champs.address?.trim()) throw new BadRequestException("Le texte de l'adresse est obligatoire.");
+    const refus = refusPointAdresse(champs.latitude ?? NaN, champs.longitude ?? NaN);
+    if (refus) throw new BadRequestException(refus);
+
+    const client = await this.prisma.customer.findFirst({
+      where: { id: customerId, entity_status: { not: EntityStatus.DELETED } },
+      select: { id: true },
+    });
+    if (!client) throw new NotFoundException('Client introuvable');
+
+    return this.prisma.address.create({
+      data: {
+        title: champs.title.trim(),
+        address: champs.address.trim(),
+        street: champs.street,
+        city: champs.city,
+        latitude: champs.latitude!,
+        longitude: champs.longitude!,
+        customer_id: customerId,
+      },
+    });
+  }
+
+  /** Le personnel supprime une adresse du client : seulement une des siennes. */
+  supprimerParPersonnel(customerId: string, id: string) {
+    return this.remove(id, customerId);
   }
 
   /**

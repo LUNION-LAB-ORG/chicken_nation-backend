@@ -8,6 +8,7 @@ import { EntityStatus, User } from '@prisma/client';
 import { LoginUserDto } from 'src/modules/auth/dto/login-user.dto';
 import { JsonWebTokenService } from 'src/json-web-token/json-web-token.service';
 import { OtpService } from 'src/modules/auth/otp/otp.service';
+import { estBloque, MESSAGE_CLIENT_BLOQUE } from 'src/modules/customer/client-bloque.rules';
 import { VerifyOtpDto } from '../dto/verify-otp.dto';
 import { TwilioService } from 'src/twilio/services/twilio.service';
 import { permissionsByRole } from 'src/modules/auth/constantes/permissionsByRole';
@@ -231,6 +232,10 @@ export class AuthService {
       orderBy: { created_at: 'asc' },
     });
 
+    // Client bloqué par le personnel (24/12) : refusé AVANT tout envoi, sans
+    // rien compter ni coûter de message.
+    if (estBloque(customer)) throw new ForbiddenException(MESSAGE_CLIENT_BLOQUE);
+
     // Délai et plafonds d'envoi AVANT toute écriture : un appel refusé ne crée
     // pas de compte et ne coûte pas de message. « Connu » = a déjà validé un
     // code sur ce numéro (un compte créé par une simple demande ne compte pas,
@@ -364,6 +369,9 @@ export class AuthService {
     });
 
     if (!customer) throw new NotFoundException('Utilisateur non trouvé');
+    // ⚠️ La ligne suivante remet le compte en ACTIVE : un client bloqué se
+    // serait débloqué en se reconnectant avec un code reçu avant le blocage.
+    if (estBloque(customer)) throw new ForbiddenException(MESSAGE_CLIENT_BLOQUE);
 
     const { entity_status, ...rest } = customer;
     const token = await this.jsonWebTokenService.generateCustomerToken(customer.id);

@@ -377,7 +377,12 @@ export class LoyaltyService {
     }
 
     // Utiliser des points
-    async redeemPoints({ customer_id, points, reason, order_id }: Omit<AddLoyaltyPointDto, 'type'>) {
+    // `sansMinimum` : points retirés par le service client (24/12), qui ne sont
+    // pas un achat avec des points ; le minimum d'utilisation ne les concerne pas.
+    async redeemPoints(
+        { customer_id, points, reason, order_id }: Omit<AddLoyaltyPointDto, 'type'>,
+        options: { sansMinimum?: boolean } = {},
+    ) {
         const config = await this.getConfig();
 
         // Idempotence : si cette commande a déjà consommé des points, on ne déduit
@@ -397,7 +402,7 @@ export class LoyaltyService {
             }
         }
 
-        if (points < config.minimum_redemption_points) {
+        if (!options.sansMinimum && points < config.minimum_redemption_points) {
             throw new BadRequestException(`Minimum ${config.minimum_redemption_points} points requis pour utiliser`);
         }
 

@@ -39,6 +39,8 @@ import { Customer, User } from '@prisma/client';
 import { resolveRestaurantScope } from 'src/modules/order/helpers/restaurant-scope.helper';
 import { AddressService } from 'src/modules/customer/services/address.service';
 import { UpdateAddressDto } from 'src/modules/customer/dto/update-address.dto';
+import { CreateAddressDto } from 'src/modules/customer/dto/create-address.dto';
+import { BloquerClientDto, NotificationsClientDto, PointsClientDto } from 'src/modules/customer/dto/client-par-personnel.dto';
 import { clesCacheFicheClient } from 'src/modules/customer/adresse-par-personnel.rules';
 
 @ApiTags('Customers')
@@ -200,6 +202,76 @@ export class CustomerController {
     );
     await this.oublierFicheEnCache(id, req.user as User);
     return adresse;
+  }
+
+  /** Le personnel ajoute une adresse au client (24/12). */
+  @Post('admin/:id/addresses')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: 'Ajouter une adresse à un client (personnel)' })
+  async ajouterAdresse(@Req() req: Request, @Param('id') id: string, @Body() dto: CreateAddressDto) {
+    const adresse = await this.addressService.creerParPersonnel(id, dto as unknown as Record<string, unknown>);
+    await this.oublierFicheEnCache(id, req.user as User);
+    return adresse;
+  }
+
+  /** Le personnel supprime une adresse du client. Les commandes passées gardent leur copie. */
+  @Delete('admin/:id/addresses/:addressId')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: "Supprimer une adresse d'un client (personnel)" })
+  async supprimerAdresse(@Req() req: Request, @Param('id') id: string, @Param('addressId') addressId: string) {
+    const resultat = await this.addressService.supprimerParPersonnel(id, addressId);
+    await this.oublierFicheEnCache(id, req.user as User);
+    return resultat;
+  }
+
+  /**
+   * Bloquer un client (24/12) : plus aucune commande ni connexion, nulle part.
+   * Administrateur et call center, comme « Modifier la fiche ». Motif exigé.
+   */
+  @Patch('admin/:id/bloquer')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: 'Bloquer un client' })
+  async bloquer(@Req() req: Request, @Param('id') id: string, @Body() dto: BloquerClientDto) {
+    const auteur = req.user as User;
+    const resultat = await this.customerService.bloquer(id, dto.motif, auteur);
+    await this.oublierFicheEnCache(id, auteur);
+    return resultat;
+  }
+
+  @Patch('admin/:id/debloquer')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: 'Débloquer un client' })
+  async debloquer(@Req() req: Request, @Param('id') id: string) {
+    const resultat = await this.customerService.debloquer(id);
+    await this.oublierFicheEnCache(id, req.user as User);
+    return resultat;
+  }
+
+  /** Ses réglages de notifications, à sa demande (les trois de l'appli). */
+  @Patch('admin/:id/notifications')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: "Changer les notifications d'un client (personnel)" })
+  async notificationsClient(@Req() req: Request, @Param('id') id: string, @Body() dto: NotificationsClientDto) {
+    const resultat = await this.customerService.notificationsParPersonnel(id, dto);
+    await this.oublierFicheEnCache(id, req.user as User);
+    return resultat;
+  }
+
+  /** Ajouter ou retirer des points de fidélité, avec un motif (24/12). */
+  @Post('admin/:id/points')
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.CLIENTS, Action.UPDATE)
+  @ApiOperation({ summary: "Ajouter ou retirer des points à un client (personnel)" })
+  async pointsClient(@Req() req: Request, @Param('id') id: string, @Body() dto: PointsClientDto) {
+    const auteur = req.user as User;
+    const resultat = await this.customerService.pointsParPersonnel(id, dto, auteur);
+    await this.oublierFicheEnCache(id, auteur);
+    return resultat;
   }
 
   /**

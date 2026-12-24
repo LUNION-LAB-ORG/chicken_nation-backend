@@ -4,8 +4,10 @@ import {
   BadRequestException,
   NotFoundException,
   ConflictException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { estBloque, MESSAGE_COMMANDE_CLIENT_BLOQUE } from 'src/modules/customer/client-bloque.rules';
 import { CreateOrderDto } from 'src/modules/order/dto/create-order.dto';
 import { assertDishesAvailableNow, assertOrderTypeAllowed } from 'src/common/utils/dish-availability.util';
 import { DishOptionService } from 'src/modules/menu/services/dish-option.service';
@@ -103,6 +105,10 @@ export class OrderHelper {
       });
       if (!customer) {
         throw new BadRequestException('Client introuvable');
+      }
+      // Client bloqué (24/12) : plus aucune commande, même par le call center.
+      if (estBloque(customer)) {
+        throw new ForbiddenException(MESSAGE_COMMANDE_CLIENT_BLOQUE);
       }
 
       const telephone = orderData.phone || customer.phone;

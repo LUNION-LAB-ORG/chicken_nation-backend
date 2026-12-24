@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEmail } from 'class-validator';
+import { IsString, IsOptional, IsEmail, IsBoolean } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 
@@ -32,4 +32,9 @@ export class AdminUpdateCustomerDto {
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   email?: string;
+
+  @ApiPropertyOptional({ description: "Accord du client pour recevoir des messages WhatsApp" })
+  @IsBoolean()
+  @IsOptional()
+  whatsapp_opt_in?: boolean;
 }

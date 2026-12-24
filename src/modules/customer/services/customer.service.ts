@@ -1,16 +1,25 @@
 import { PAS_PANIER_ANNULE_PAR_CLIENT_WHERE } from 'src/modules/order/helpers/annulation-client.rules';
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Customer, EntityStatus, Prisma } from '@prisma/client';
+import { Customer, EntityStatus, LoyaltyPointType, Prisma } from '@prisma/client';
 import type { Request } from 'express';
 import * as fs from 'fs';
 import { PrismaService } from 'src/database/services/prisma.service';
 import { CreateCustomerDto } from 'src/modules/customer/dto/create-customer.dto';
 import { UpdateCustomerDto } from 'src/modules/customer/dto/update-customer.dto';
 import { AdminUpdateCustomerDto } from 'src/modules/customer/dto/admin-update-customer.dto';
+import {
+  estBloque,
+  motifBlocageLu,
+  raisonPointsPersonnel,
+  statutApresDeblocage,
+  type SensPoints,
+} from 'src/modules/customer/client-bloque.rules';
+import { LoyaltyService } from 'src/modules/fidelity/services/loyalty.service';
 import { CustomerQueryDto } from '../dto/customer-query.dto';
 import { CustomerEvent } from '../events/customer.event';
 import { S3Service } from '../../../s3/s3.service';
@@ -18,12 +27,23 @@ import * as ExcelJS from 'exceljs';
 import { format } from 'date-fns';
 import { fr } from 'date-fns/locale';
 
+/** Ce que rend un blocage ou un déblocage : de quoi rafraîchir la fiche. */
+const champsBlocage = {
+  id: true,
+  entity_status: true,
+  bloque_le: true,
+  bloque_motif: true,
+  bloque_par_nom: true,
+} as const;
+
 @Injectable()
 export class CustomerService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly customerEvent: CustomerEvent,
     private readonly s3service: S3Service,
+    // Points ajoutés ou retirés depuis la fiche (24/12) : mêmes règles que partout.
+    private readonly loyaltyService?: LoyaltyService,
   ) { }
 
   private async safeUpdate(customer: Customer, data: CreateCustomerDto) {
@@ -137,7 +157,10 @@ export class CustomerService {
   private buildWhereClause(query: CustomerQueryDto): Prisma.CustomerWhereInput {
     const { status, search, segment } = query;
     const whereClause: Prisma.CustomerWhereInput = {
-      entity_status: EntityStatus.ACTIVE,
+      // Les clients bloqués (INACTIVE, 24/12) restent dans la liste : on doit
+      // pouvoir les retrouver pour les débloquer, et le formulaire de commande
+      // doit les reconnaître au numéro (sinon il tentait de les recréer).
+      entity_status: { in: [EntityStatus.ACTIVE, EntityStatus.INACTIVE] },
     };
 
     if (search) {
@@ -688,8 +711,140 @@ export class CustomerService {
         ...(dto.first_name !== undefined && { first_name: dto.first_name }),
         ...(dto.last_name !== undefined && { last_name: dto.last_name }),
         ...(dto.email !== undefined && { email: dto.email }),
+        // Accord WhatsApp recueilli par le service client : l'heure fait preuve.
+        ...(dto.whatsapp_opt_in !== undefined &&
+          dto.whatsapp_opt_in !== customer.whatsapp_opt_in && {
+            whatsapp_opt_in: dto.whatsapp_opt_in,
+            whatsapp_opt_in_at: dto.whatsapp_opt_in ? new Date() : null,
+          }),
       },
       include: { addresses: true },
+    });
+  }
+
+  /**
+   * Bloquer un client (24/12) : plus aucune commande ni connexion. Les gardes
+   * refusent un compte INACTIVE à chaque requête : l'appli et le site le
+   * déconnectent à leur prochain appel. Re-bloquer met à jour le motif.
+   */
+  async bloquer(id: string, motifRecu: unknown, auteur: { id: string; fullname?: string | null }) {
+    const lu = motifBlocageLu(motifRecu);
+    if ('refus' in lu) throw new BadRequestException(lu.refus);
+
+    const client = await this.prisma.customer.findFirst({
+      where: { id, entity_status: { not: EntityStatus.DELETED } },
+      select: { id: true },
+    });
+    if (!client) throw new NotFoundException('Client introuvable');
+
+    return this.prisma.customer.update({
+      where: { id },
+      data: {
+        entity_status: EntityStatus.INACTIVE,
+        bloque_le: new Date(),
+        bloque_motif: lu.motif,
+        bloque_par_id: auteur.id,
+        bloque_par_nom: auteur.fullname ?? null,
+      },
+      select: champsBlocage,
+    });
+  }
+
+  /** Débloquer : il peut de nouveau se connecter et commander. */
+  async debloquer(id: string) {
+    const client = await this.prisma.customer.findFirst({
+      where: { id, entity_status: { not: EntityStatus.DELETED } },
+      select: { id: true, entity_status: true, last_login_at: true },
+    });
+    if (!client) throw new NotFoundException('Client introuvable');
+    if (!estBloque(client)) throw new BadRequestException("Ce client n'est pas bloqué.");
+
+    return this.prisma.customer.update({
+      where: { id },
+      data: {
+        entity_status: statutApresDeblocage(client),
+        bloque_le: null,
+        bloque_motif: null,
+        bloque_par_id: null,
+        bloque_par_nom: null,
+      },
+      select: champsBlocage,
+    });
+  }
+
+  /**
+   * Ajouter ou retirer des points depuis la fiche (24/12), avec un motif inscrit
+   * sur la ligne de points. Ajoutés : points bonus (ils ne font pas monter le
+   * niveau). Retirés : pris sur les plus proches de l'expiration, comme un
+   * achat avec des points, sans le minimum d'utilisation.
+   */
+  async pointsParPersonnel(
+    id: string,
+    demande: { sens: SensPoints; points: number; motif: unknown },
+    auteur: { fullname?: string | null },
+  ) {
+    const lu = motifBlocageLu(demande.motif, 'Indiquez pourquoi les points changent.');
+    if ('refus' in lu) throw new BadRequestException(lu.refus);
+    if (!Number.isInteger(demande.points) || demande.points < 1) {
+      throw new BadRequestException('Nombre de points entier attendu.');
+    }
+    if (!this.loyaltyService) throw new BadRequestException('Fidélité indisponible.');
+
+    const client = await this.prisma.customer.findFirst({
+      where: { id, entity_status: { not: EntityStatus.DELETED } },
+      select: { id: true, total_points: true },
+    });
+    if (!client) throw new NotFoundException('Client introuvable');
+
+    const reason = raisonPointsPersonnel(demande.sens, lu.motif, auteur.fullname);
+    if (demande.sens === 'ajouter') {
+      await this.loyaltyService.addPoints({
+        customer_id: id,
+        points: demande.points,
+        type: LoyaltyPointType.BONUS,
+        reason,
+      });
+    } else {
+      if (client.total_points < demande.points) {
+        throw new BadRequestException(`Le client n'a que ${client.total_points} points.`);
+      }
+      await this.loyaltyService.redeemPoints(
+        { customer_id: id, points: demande.points, reason },
+        { sansMinimum: true },
+      );
+    }
+    const apres = await this.prisma.customer.findUnique({
+      where: { id },
+      select: { id: true, total_points: true },
+    });
+    return apres;
+  }
+
+  /**
+   * Les réglages de notifications du client, changés par le service client
+   * (à sa demande, au téléphone). Seulement ce qu'il voit dans l'appli : jamais
+   * le jeton push.
+   */
+  async notificationsParPersonnel(
+    id: string,
+    reglages: { push?: boolean; system?: boolean; promotions?: boolean },
+  ) {
+    const client = await this.prisma.customer.findFirst({
+      where: { id, entity_status: { not: EntityStatus.DELETED } },
+      select: { id: true },
+    });
+    if (!client) throw new NotFoundException('Client introuvable');
+
+    const data = {
+      ...(typeof reglages.push === 'boolean' && { push: reglages.push }),
+      ...(typeof reglages.system === 'boolean' && { system: reglages.system }),
+      ...(typeof reglages.promotions === 'boolean' && { promotions: reglages.promotions }),
+    };
+    return this.prisma.notificationSetting.upsert({
+      where: { customer_id: id },
+      create: { customer_id: id, ...data },
+      update: data,
+      select: { customer_id: true, push: true, system: true, promotions: true, active: true },
     });
   }
 

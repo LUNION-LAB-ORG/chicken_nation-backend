@@ -20,10 +20,11 @@ import { AvisPriveTraitementService } from './avis-prives/avis-prive-traitement.
 import { AvisPriveLimitesService, redisAvisPrivesProvider } from './avis-prives/avis-prive-limites.service';
 import { AvisPriveRetardTask } from './avis-prives/avis-prive-retard.task';
 
+import { FidelityModule } from 'src/modules/fidelity/fidelity.module';
 @Module({
   // Retours privés « Ton avis compte » : « Créer un incident » ouvre un ticket
   // du module Messages et tickets (TicketService).
-  imports: [SupportModule],
+  imports: [SupportModule, FidelityModule],
   controllers: [
     CustomerController,
     AddressController,

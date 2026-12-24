@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
+import { estBloque, MESSAGE_CLIENT_BLOQUE } from 'src/modules/customer/client-bloque.rules';
 import { SettingsService } from 'src/modules/settings/settings.service';
 import {
   Address,
@@ -135,6 +136,10 @@ export class OrderV2Helper {
 
     if (!customer) {
       throw new BadRequestException('Client introuvable ou compte supprimé.');
+    }
+    // Client bloqué (24/12) : sa garde le refuse déjà, ceci ferme toute autre entrée.
+    if (estBloque(customer)) {
+      throw new ForbiddenException(MESSAGE_CLIENT_BLOQUE);
     }
 
     const telephone = phone || customer.phone;
