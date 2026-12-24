@@ -36,6 +36,12 @@ import { JsonValue } from '@prisma/client/runtime/library';
 import { TurboService } from 'src/turbo/services/turbo.service';
 import { VoucherService } from 'src/modules/voucher/voucher.service';
 import { nomSurLaCommande } from './nom-client.helper';
+import {
+  CLE_REMBOURSEMENT_ANNULATION,
+  bonSiRemboursementEchoue,
+  modeRemboursementLu,
+  rembourseALAnnulation,
+} from 'src/modules/paiements/helpers/remboursement-annulation.rules';
 import { MapsService } from 'src/modules/maps/maps.service';
 import { choisirRestaurant } from './acheminement.rules';
 import {
@@ -836,9 +842,23 @@ export class OrderHelper {
           },
         });
         if (paiement) {
+          /*
+            Réglage Paramètres > Vente > Paiements (24/12) : par défaut, rien ne
+            part. La commande s'affiche « À rembourser » et le remboursement se
+            fait depuis l'onglet Paiement (administrateur, gérant).
+          */
+          const mode = modeRemboursementLu(await this.settingsService.get(CLE_REMBOURSEMENT_ANNULATION));
+          if (!rembourseALAnnulation(mode)) {
+            this.logger.log(`Commande ${order.reference} annulée, payée : remboursement laissé à la main.`);
+            break;
+          }
           // Tenter le remboursement
           const refundResult = await this.paiementService.refundPaiement(paiement.id);
-          if (!refundResult.success) {
+          if (!refundResult.success && !bonSiRemboursementEchoue(mode)) {
+            this.logger.warn(
+              `Commande ${order.reference} annulée : remboursement automatique échoué, à faire à la main.`,
+            );
+          } else if (!refundResult.success) {
             // Remboursement échoué → créer un voucher du montant de la commande
             const voucher = await this.prisma.voucher.create({
               data: {

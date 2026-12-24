@@ -14,6 +14,8 @@ import { CreatePaiementKkiapayDto } from '../dto/create-paiement-kkiapay.dto';
 import { RembourserPaiementDto } from '../dto/rembourser-paiement.dto';
 import { ROLES_REMBOURSEMENT } from '../helpers/remboursement.rules';
 import { RemboursementService } from '../services/remboursement.service';
+import { SettingsService } from 'src/modules/settings/settings.service';
+import { CLE_REMBOURSEMENT_ANNULATION, modeRemboursementLu } from '../helpers/remboursement-annulation.rules';
 import { UserRoles } from 'src/modules/auth/decorators/user-roles.decorator';
 import { UserRolesGuard } from 'src/modules/auth/guards/user-roles.guard';
 
@@ -40,7 +42,24 @@ export class PaiementsController {
   constructor(
     private readonly paiementsService: PaiementsService,
     private readonly remboursement: RemboursementService,
+    private readonly settings: SettingsService,
   ) { }
+
+  /**
+   * Ce que fera l'annulation d'une commande payée (réglage Paramètres > Vente >
+   * Paiements), pour que la fenêtre d'annulation l'annonce juste. Les réglages
+   * ne sont lisibles que par l'administrateur, or le call center et le gérant
+   * annulent aussi : seul ce mode leur est donné, rien d'autre.
+   *
+   * ⚠️ Déclarée AVANT `GET :id`, qui la prendrait pour un identifiant.
+   */
+  @UseGuards(JwtAuthGuard, UserPermissionsGuard)
+  @RequirePermission(Modules.COMMANDES, Action.READ)
+  @Get('remboursement-annulation')
+  @ApiOperation({ summary: "Mode de remboursement à l'annulation d'une commande payée" })
+  async modeRemboursementAnnulation() {
+    return { mode: modeRemboursementLu(await this.settings.get(CLE_REMBOURSEMENT_ANNULATION)) };
+  }
 
   // ⚠️ Aucune permission : tout jeton personnel, cuisine comprise, agissait sur l'argent.
   // ⚠️ COMMANDES UPDATE laissait encore passer la CUISINE, qui n'encaisse pas
