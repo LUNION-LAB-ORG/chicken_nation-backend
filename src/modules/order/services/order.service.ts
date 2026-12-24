@@ -60,6 +60,7 @@ import { assertCanAccessRestaurant } from '../helpers/restaurant-scope.helper';
 import { PAYMENT_AMOUNT_TOLERANCE } from 'src/modules/paiements/helpers/encaissement.helper';
 import { sansIdentifiantsPush } from '../helpers/identifiants-push.helper';
 import { assietteDesRemises, formaterFrancs, LigneAssiette, masquerCode, normaliserCode } from '../helpers/coupon.helper';
+import { idsMenusEtudiants, partRemisable } from '../helpers/menus-etudiants.rules';
 import {
   ConsommationCoupon,
   CouponResolu,
@@ -168,6 +169,22 @@ function assietteDesLignes(
     const unitaire = Number(l.unit_price ?? l.dish?.price ?? 0) || 0;
     return { dish_id: l.dish_id, quantity: l.quantity, price: unitaire + optionsUnitaire };
   });
+}
+
+/**
+ * Total réel d'une ligne enregistrée (plat, options, suppléments). Une ligne
+ * d'avant le 06/08 n'a pas `line_total` : repli sur son prix et ses options.
+ */
+function totalDeLigne(l: {
+  quantity: number;
+  line_total?: number | null;
+  unit_price?: number | null;
+  options_price?: number | null;
+  dish?: { price?: number | null } | null;
+}): number {
+  if (l.line_total !== null && l.line_total !== undefined) return Number(l.line_total) || 0;
+  const unitaire = Number(l.unit_price ?? l.dish?.price ?? 0) || 0;
+  return unitaire * l.quantity + (Number(l.options_price) || 0);
 }
 
 /**
@@ -355,11 +372,20 @@ export class OrderService {
       quantity: oi.quantity,
       price: oi.dishPrice + (oi.optionsUnitPrice ?? 0),
     }));
+    // MENUS ÉTUDIANTS (24/12) : ni bon, ni code promo, ni points sur eux. Les
+    // trois réductions portent sur le reste du panier (menus-etudiants.rules).
+    const remisable = partRemisable({
+      netAmount,
+      lignes: orderItems.map((oi) => ({ dish_id: oi.dish_id, total: oi.lineTotal })),
+      assiette: promoItems,
+      menusEtudiants: idsMenusEtudiants(dishesWithDetails),
+    });
     const promoResult = await this.orderHelperV2.applyPromoCode(
       code_promo,
       customerData.customer_id,
-      netAmount,
-      promoItems,
+      remisable.montant,
+      remisable.assiette,
+      remisable.menusEtudiants,
     );
     const promoDiscount = promoResult.discount;
 
@@ -369,7 +395,7 @@ export class OrderService {
       customer_id: customerData.customer_id,
       total_points: customerData.total_points,
       points,
-      netAmount, // plafond anti-abus (% du panier)
+      netAmount: remisable.montant, // plafond anti-abus (% du panier hors menus étudiants)
       autresRemises: promoDiscount,
     });
     const loyaltyFee = fidelite.remise;
@@ -1041,13 +1067,23 @@ export class OrderService {
     // Code promo ou bon : vérifié ICI, sur le panier recalculé et le restaurant
     // retenu, avec la même fonction que l'aperçu. Un refus arrête tout, rien
     // n'est écrit. La consommation se fait dans la transaction, plus bas.
+    //
+    // MENUS ÉTUDIANTS (24/12) : le coupon et les points portent sur le panier
+    // sans eux. La promotion, elle, garde l'assiette entière.
+    const remisable = partRemisable({
+      netAmount,
+      lignes: orderItems.map((oi) => ({ dish_id: oi.dish_id, total: oi.lineTotal })),
+      assiette: assiettePromotion,
+      menusEtudiants: idsMenusEtudiants(dishesWithDetails),
+    });
     const coupon: CouponResolu | null = codeCoupon
       ? await this.orderCoupon.resoudre({
           code: codeCoupon,
           customerId: customerData.customer_id,
-          netAmount,
-          assiette: assiettePromotion,
+          netAmount: remisable.montant,
+          assiette: remisable.assiette,
           restaurantId: restaurant?.id ?? null,
+          menusEtudiants: remisable.menusEtudiants,
         })
       : null;
 
@@ -1076,7 +1112,7 @@ export class OrderService {
       customer_id: customerData.customer_id,
       total_points: customerData.total_points,
       points,
-      netAmount, // plafond anti-abus (% du panier)
+      netAmount: remisable.montant, // plafond anti-abus (% du panier hors menus étudiants)
       autresRemises: discountPromotion + (coupon?.remise ?? 0),
     });
     const loyaltyFee = fidelite.remise;
@@ -2864,6 +2900,9 @@ export class OrderService {
     let newNetAmount: number | null = null;
     /** Assiette des remises des articles recalculés (plats et options, suppléments exclus). */
     let assietteRecalculee: ReturnType<typeof assietteDesRemises> | null = null;
+    // Menus étudiants (24/12) : lignes recalculées et plats, pour un nouveau coupon.
+    let lignesRecalculees: { dish_id: string; total: number }[] | null = null;
+    let menusEtudiantsRecalcules: Set<string> | null = null;
 
     /**
      * RÉACTIVATION, articles renvoyés par le formulaire (revue du 01/10).
@@ -2944,6 +2983,8 @@ export class OrderService {
       }));
       newNetAmount = netAmount;
       assietteRecalculee = assietteDesRemises(orderItems);
+      lignesRecalculees = orderItems.map((oi) => ({ dish_id: oi.dish_id, total: oi.lineTotal }));
+      menusEtudiantsRecalcules = idsMenusEtudiants(dishes);
     }
 
     // Si le type n'est pas DELIVERY, forcer les frais de livraison à 0
@@ -3172,14 +3213,29 @@ export class OrderService {
      */
     const clientDuCoupon = customer_id ?? order.customer_id;
     const restaurantDuCoupon = restaurant_id ?? order.restaurant_id;
-    const nouveauCoupon: CouponResolu | null = codeCoupon
+    //
+    // Menus étudiants (24/12) : le nouveau coupon porte sur le reste du panier.
+    // Un coupon déjà posé reste tel quel (figé à la création, décision du 25/09).
+    const lignesDeLaCommande = order.order_items ?? [];
+    const remisable = codeCoupon
+      ? partRemisable({
+          netAmount: netFinal,
+          lignes: lignesRecalculees ?? lignesDeLaCommande.map((l) => ({ dish_id: l.dish_id, total: totalDeLigne(l) })),
+          assiette: assietteRecalculee ?? assietteDesLignes(lignesDeLaCommande),
+          menusEtudiants:
+            menusEtudiantsRecalcules ??
+            idsMenusEtudiants(lignesDeLaCommande.flatMap((l) => (l.dish ? [l.dish] : []))),
+        })
+      : null;
+    const nouveauCoupon: CouponResolu | null = codeCoupon && remisable
       ? await this.orderCoupon.resoudre({
           code: codeCoupon,
           customerId: clientDuCoupon,
-          netAmount: netFinal,
-          assiette: assietteRecalculee ?? assietteDesLignes(order.order_items ?? []),
+          netAmount: remisable.montant,
+          assiette: remisable.assiette,
           restaurantId: restaurantDuCoupon,
           ignorerCommandeId: retraitCoupon ? order.id : null,
+          menusEtudiants: remisable.menusEtudiants,
         })
       : null;
     // Statut après cette écriture : une commande encore en attente verra son

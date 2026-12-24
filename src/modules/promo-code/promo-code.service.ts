@@ -3,6 +3,11 @@ import { DiscountType, Prisma, PromoCodeUsageStatus, TargetType, User } from '@p
 import type { Request } from 'express';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from 'src/database/services/prisma.service';
+import {
+  idsMenusEtudiants,
+  MESSAGE_MENUS_ETUDIANTS,
+  PRECISION_MINIMUM_MENUS_ETUDIANTS,
+} from 'src/modules/order/helpers/menus-etudiants.rules';
 import { AppGateway } from 'src/socket-io/gateways/app.gateway';
 import { CreatePromoCodeDto } from './dto/create-promo-code.dto';
 import { UpdatePromoCodeDto } from './dto/update-promo-code.dto';
@@ -553,10 +558,35 @@ export class PromoCodeService {
       }
     }
 
+    // MENUS ÉTUDIANTS (24/12) : jamais remisés. Les commandes retirent déjà
+    // leurs lignes avant d'appeler ce moteur (menus-etudiants.rules) ; ici on
+    // couvre l'aperçu du panier de l'appli et du site (POST /promo-code/apply),
+    // qui envoie le panier entier. Le minimum se juge sur le reste.
+    let menusEtudiantsRetires = false;
+    if (orderItems && orderItems.length > 0) {
+      const plats = await this.prismaService.dish.findMany({
+        where: { id: { in: [...new Set(orderItems.map((i) => i.dish_id))] } },
+        select: { id: true, audiences: true },
+      });
+      const ids = idsMenusEtudiants(plats ?? []);
+      if (ids.size > 0) {
+        const partEtudiante = orderItems
+          .filter((i) => ids.has(i.dish_id))
+          .reduce((t, i) => t + (Number(i.price) || 0) * (Number(i.quantity) || 0), 0);
+        orderItems = orderItems.filter((i) => !ids.has(i.dish_id));
+        if (orderItems.length === 0) {
+          throw new HttpException(MESSAGE_MENUS_ETUDIANTS, HttpStatus.BAD_REQUEST);
+        }
+        orderAmount = Math.max(0, orderAmount - partEtudiante);
+        menusEtudiantsRetires = true;
+      }
+    }
+
     // Validate min order amount
     if (promoCode.min_order_amount && orderAmount < promoCode.min_order_amount) {
       throw new HttpException(
-        `Le montant minimum de commande est de ${promoCode.min_order_amount} FCFA`,
+        `Le montant minimum de commande est de ${promoCode.min_order_amount} FCFA` +
+          (menusEtudiantsRetires ? `. ${PRECISION_MINIMUM_MENUS_ETUDIANTS}` : ''),
         HttpStatus.BAD_REQUEST,
       );
     }

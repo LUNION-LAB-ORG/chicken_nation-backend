@@ -14,6 +14,7 @@
  */
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import {
+  DishAudience,
   EntityStatus,
   OrderStatus,
   OrderType,
@@ -29,6 +30,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { UpdateOrderDto } from '../dto/update-order.dto';
 import { ANNULEE_PAR_CLIENT } from '../helpers/brouillons.rules';
+import { MESSAGE_MENUS_ETUDIANTS } from '../helpers/menus-etudiants.rules';
 import { correspond } from '../relance/relance.base-simulee-spec';
 import { bon, CLIENT, codePromo, monterCoupons, plat, PLAT, RESTAURANT_A } from './order-coupon.base-simulee-spec';
 import { MESSAGE_DROIT_COUPON } from './order-coupon.service';
@@ -754,5 +756,55 @@ describe('UpdateOrderDto.retirer_coupon', () => {
   it('absent : reste absent (la modification ne touche pas au coupon)', () => {
     const dto = plainToInstance(UpdateOrderDto, { note: 'x' });
     expect(dto.retirer_coupon).toBeUndefined();
+  });
+});
+
+// ===========================================================================
+// Menus étudiants (24/12) : un coupon posé en modification les laisse de côté
+// ===========================================================================
+
+describe('OrderService.update : coupon et menus étudiants', () => {
+  const MENU = '77777777-7777-4777-8777-777777777777';
+  const menu = plat({ id: MENU, name: 'Menu étudiant', price: 2000, audiences: [DishAudience.ETUDIANT] });
+  const lignesMixtes = [
+    { dish_id: PLAT, quantity: 1, unit_price: 4000, line_total: 4000, options: [], supplements: [], dish: plat() },
+    { dish_id: MENU, quantity: 1, unit_price: 2000, line_total: 2000, options: [], supplements: [], dish: menu },
+  ];
+
+  it('articles inchangés : le bon couvre le burger, pas le menu étudiant', async () => {
+    const m = monter(commande({ order_items: lignesMixtes, net_amount: 6000, amount: 6000 }), {
+      plats: [plat(), menu],
+      bons: [bon({ remaining_amount: 10_000 })],
+    });
+
+    await modifier(m.service, { code_promo: 'CN7K2XQ9' });
+
+    expect(m.base()).toEqual(expect.objectContaining({ discount: 4000, amount: 2000 }));
+  });
+
+  it('articles renvoyés : le code promo porte sur le burger seulement', async () => {
+    const m = monter(commande(), { plats: [plat(), menu], promos: [codePromo()] });
+
+    await modifier(m.service, {
+      items: [
+        { dish_id: PLAT, quantity: 1, epice: false },
+        { dish_id: MENU, quantity: 1, epice: false },
+      ],
+      code_promo: 'BIENVENUE20',
+    });
+
+    expect(m.base()).toEqual(expect.objectContaining({ net_amount: 6000, discount: 800, amount: 5200 }));
+  });
+
+  it('seulement des menus étudiants : refus en clair, la commande ne change pas', async () => {
+    const m = monter(
+      commande({ order_items: [lignesMixtes[1]], net_amount: 2000, amount: 2000 }),
+      { plats: [plat(), menu], bons: [bon()] },
+    );
+
+    expect(await refus(modifier(m.service, { code_promo: 'CN7K2XQ9' }))).toEqual(
+      expect.objectContaining({ message: MESSAGE_MENUS_ETUDIANTS }),
+    );
+    expect(m.base()).toEqual(expect.objectContaining({ code_promo: null, discount: 0, amount: 2000 }));
   });
 });

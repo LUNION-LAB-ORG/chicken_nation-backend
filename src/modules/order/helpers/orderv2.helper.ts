@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { estBloque, MESSAGE_CLIENT_BLOQUE } from 'src/modules/customer/client-bloque.rules';
+import { MESSAGE_MENUS_ETUDIANTS } from './menus-etudiants.rules';
 import { SettingsService } from 'src/modules/settings/settings.service';
 import {
   Address,
@@ -500,7 +501,14 @@ export class OrderV2Helper {
     customer_id?: string,
     netAmount?: number,
     orderItems?: { dish_id: string; quantity: number; price: number }[],
+    // Lignes de menus étudiants déjà retirées de netAmount et d'orderItems
+    // (menus-etudiants.rules, 24/12) : un code sur un panier qui n'a qu'eux
+    // est refusé en clair, au lieu d'être ignoré sans un mot.
+    menusEtudiants = 0,
   ): Promise<{ discount: number; type: 'PROMO_CODE' | 'VOUCHER' | null; promoCodeId?: string }> {
+    if (code && customer_id && menusEtudiants > 0 && !(Number(netAmount) > 0)) {
+      throw new BadRequestException(MESSAGE_MENUS_ETUDIANTS);
+    }
     if (!code || !customer_id || !netAmount) return { discount: 0, type: null };
 
     // 1. Essayer d'abord comme Code Promo (PromoCode)

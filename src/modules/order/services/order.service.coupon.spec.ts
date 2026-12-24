@@ -8,8 +8,9 @@
  * réductions et le moteur des codes promo sont RÉELS (base en mémoire).
  */
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { OrderStatus, OrderType, PaymentMethod, User, UserRole, UserType } from '@prisma/client';
+import { DishAudience, OrderStatus, OrderType, PaymentMethod, User, UserRole, UserType } from '@prisma/client';
 import type { Request } from 'express';
+import { MESSAGE_MENUS_ETUDIANTS } from '../helpers/menus-etudiants.rules';
 import { OrderHelper } from '../helpers/order.helper';
 import {
   bon,
@@ -459,5 +460,102 @@ describe('Commande annulée : close pour de bon', () => {
     ).rejects.toThrow(ConflictException);
     expect(enBase.status).toBe(OrderStatus.CANCELLED);
     expect(outils.base.voucher.lignes[0].remaining_amount).toBe(10_000);
+  });
+});
+
+/**
+ * MENUS ÉTUDIANTS (24/12) : ni bon, ni code promo, ni points. Dans un panier
+ * mixte, la réduction porte sur le reste ; le minimum d'un code aussi.
+ */
+describe('Menus étudiants : ni bon, ni code promo, ni points', () => {
+  const MENU = '77777777-7777-4777-8777-777777777777';
+  const plats = () => [
+    plat(),
+    plat({ id: MENU, name: 'Menu étudiant', price: 2000, audiences: [DishAudience.ETUDIANT] }),
+  ];
+  const panierMixte = [
+    { dish_id: PLAT, quantity: 1, epice: false },
+    { dish_id: MENU, quantity: 1, epice: false },
+  ];
+
+  it('bon : il couvre le burger, jamais le menu étudiant', async () => {
+    const outils = monter({ plats: plats(), bons: [bon({ remaining_amount: 10_000 })] });
+    const commande = await creer(outils, { items: panierMixte, code_promo: 'CN7K2XQ9' });
+
+    expect(commande.net_amount).toBe(6000);
+    expect(commande.discount).toBe(4000);
+    expect(commande.amount).toBe(2000);
+    expect(outils.base.voucher.lignes[0].remaining_amount).toBe(6000);
+  });
+
+  it('code promo : 20 % du burger seulement', async () => {
+    const outils = monter({ plats: plats(), promos: [codePromo()] });
+    const commande = await creer(outils, { items: panierMixte, code_promo: 'BIENVENUE20' });
+
+    expect(commande.discount).toBe(800);
+    expect(commande.amount).toBe(5200);
+  });
+
+  it('points : le plafond se calcule sans le menu étudiant', async () => {
+    const outils = monter({ plats: plats() });
+    await creer(outils, { items: panierMixte, points: 100 });
+
+    expect(outils.orderHelper.remiseFidelite).toHaveBeenCalledWith(
+      expect.objectContaining({ netAmount: 4000, points: 100 }),
+    );
+  });
+
+  it("minimum d'un code : jugé sans le menu étudiant, et l'agent le lit", async () => {
+    const outils = monter({ plats: plats(), promos: [codePromo({ min_order_amount: 5000 })] });
+
+    await expect(creer(outils, { items: panierMixte, code_promo: 'BIENVENUE20' })).rejects.toThrow(
+      /minimum.*5\u202f?000.*Les menus étudiants ne comptent pas\./,
+    );
+    expect(outils.commandes).toHaveLength(0);
+  });
+
+  it('panier de menus étudiants seulement : code et bon refusés en clair, rien écrit', async () => {
+    const outils = monter({ plats: plats(), promos: [codePromo()], bons: [bon()] });
+    const seulementEtudiant = [{ dish_id: MENU, quantity: 2, epice: false }];
+
+    for (const code of ['BIENVENUE20', 'CN7K2XQ9']) {
+      await expect(creer(outils, { items: seulementEtudiant, code_promo: code })).rejects.toThrow(
+        MESSAGE_MENUS_ETUDIANTS,
+      );
+    }
+    expect(outils.commandes).toHaveLength(0);
+    expect(outils.base.voucher.lignes[0].remaining_amount).toBe(10_000);
+  });
+
+  it("aperçu = création, et l'écran sait qu'un menu étudiant est écarté", async () => {
+    const outils = monter({ plats: plats(), promos: [codePromo()] });
+    const apercu = await outils.service['orderCoupon'].apercu(agent, {
+      code: 'bienvenue20',
+      customer_id: CLIENT,
+      restaurant_id: RESTAURANT_A,
+      type: OrderType.PICKUP as any,
+      items: panierMixte,
+    });
+    const commande = await creer(outils, { items: panierMixte, code_promo: 'bienvenue20' });
+
+    expect(apercu).toEqual(expect.objectContaining({ remise: 800, sous_total: 6000, menus_etudiants: 1 }));
+    expect(commande.discount).toBe(apercu.remise);
+  });
+
+  it("aperçu du panier de l'appli et du site (POST /promo-code/apply, panier entier)", async () => {
+    const { promoCodeService } = monterCoupons({ plats: plats(), promos: [codePromo({ min_order_amount: 5000 })] });
+    const burgers = { dish_id: PLAT, quantity: 2, price: 4000 };
+    const burger = { dish_id: PLAT, quantity: 1, price: 4000 };
+    const menu = { dish_id: MENU, quantity: 1, price: 2000 };
+
+    await expect(promoCodeService.applyPromoCode('BIENVENUE20', CLIENT, 10_000, [burgers, menu])).resolves.toEqual(
+      expect.objectContaining({ discountAmount: 1600 }),
+    );
+    await expect(promoCodeService.applyPromoCode('BIENVENUE20', CLIENT, 6000, [burger, menu])).rejects.toThrow(
+      'Le montant minimum de commande est de 5000 FCFA. Les menus étudiants ne comptent pas.',
+    );
+    await expect(promoCodeService.applyPromoCode('BIENVENUE20', CLIENT, 2000, [menu])).rejects.toThrow(
+      MESSAGE_MENUS_ETUDIANTS,
+    );
   });
 });

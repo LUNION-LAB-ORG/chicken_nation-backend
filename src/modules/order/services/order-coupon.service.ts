@@ -47,6 +47,12 @@ import {
   normaliserCode,
   reformulerRefusCodePromo,
 } from '../helpers/coupon.helper';
+import {
+  idsMenusEtudiants,
+  MESSAGE_MENUS_ETUDIANTS,
+  partRemisable,
+  PRECISION_MINIMUM_MENUS_ETUDIANTS,
+} from '../helpers/menus-etudiants.rules';
 import { OrderHelper } from '../helpers/order.helper';
 
 export type TypeCoupon = 'PROMO_CODE' | 'VOUCHER';
@@ -210,6 +216,11 @@ export class OrderCouponService {
     restaurantId?: string | null;
     /** Commande dont le coupon est retiré dans la même requête : ses usages ne comptent pas. */
     ignorerCommandeId?: string | null;
+    /**
+     * Lignes de menus étudiants déjà retirées de `netAmount` et de l'assiette
+     * (menus-etudiants.rules) : elles ne changent que les messages de refus.
+     */
+    menusEtudiants?: number;
   }): Promise<CouponResolu> {
     const code = normaliserCode(params.code);
     if (!code) throw new BadRequestException('Saisissez un code promo ou un bon.');
@@ -217,6 +228,11 @@ export class OrderCouponService {
       throw new BadRequestException(`Le code compte ${LONGUEUR_MAX_CODE} caractères au plus.`);
     }
     const netAmount = Math.max(0, Number(params.netAmount) || 0);
+    const avecMenusEtudiants = (params.menusEtudiants ?? 0) > 0;
+    // Panier fait seulement de menus étudiants : rien à remiser, quel que soit le code.
+    if (avecMenusEtudiants && netAmount <= 0) {
+      throw new BadRequestException(MESSAGE_MENUS_ETUDIANTS);
+    }
 
     // 1. Code promo (le moteur de l'app, avec le restaurant en plus).
     let promo: Awaited<ReturnType<PromoCodeService['applyPromoCode']>> | null = null;
@@ -232,7 +248,12 @@ export class OrderCouponService {
       const introuvable = e instanceof HttpException && e.getStatus() === HttpStatus.NOT_FOUND;
       if (!introuvable) {
         if (e instanceof HttpException) {
-          throw new HttpException(reformulerRefusCodePromo(e.message), e.getStatus());
+          const refus = reformulerRefusCodePromo(e.message);
+          // Le minimum se juge sans les menus étudiants : le dire, sinon
+          // l'agent voit un panier au-dessus du minimum et un refus.
+          const precision =
+            avecMenusEtudiants && /^Le montant minimum/.test(refus) ? ` ${PRECISION_MINIMUM_MENUS_ETUDIANTS}` : '';
+          throw new HttpException(`${refus}${precision}`, e.getStatus());
         }
         throw e;
       }
@@ -311,6 +332,13 @@ export class OrderCouponService {
     const { orderItems, netAmount } = await this.orderHelper.calculateOrderDetails(dto.items, plats, {
       orderType: dto.type,
     });
+    // Menus étudiants (24/12) : hors bons et codes promo, comme à la création.
+    const remisable = partRemisable({
+      netAmount,
+      lignes: orderItems.map((oi) => ({ dish_id: oi.dish_id, total: oi.lineTotal })),
+      assiette: assietteDesRemises(orderItems),
+      menusEtudiants: idsMenusEtudiants(plats),
+    });
 
     // Remplacement sur une commande en modification : seulement si elle est
     // bien celle du client et porte un coupon (sinon rien n'est ignoré).
@@ -326,12 +354,15 @@ export class OrderCouponService {
     const coupon = await this.resoudre({
       code: dto.code,
       customerId: client.customer_id,
-      netAmount,
-      assiette: assietteDesRemises(orderItems),
+      netAmount: remisable.montant,
+      assiette: remisable.assiette,
       restaurantId: restaurant.id,
       ignorerCommandeId,
+      menusEtudiants: remisable.menusEtudiants,
     });
-    return this.versReponse(coupon, netAmount);
+    const reponse = this.versReponse(coupon, netAmount);
+    // Lu par l'écran pour dire que les menus étudiants ne sont pas remisés.
+    return remisable.menusEtudiants > 0 ? { ...reponse, menus_etudiants: remisable.menusEtudiants } : reponse;
   }
 
   /** Réponse de l'aperçu, dans la forme exacte que lit l'écran. */
